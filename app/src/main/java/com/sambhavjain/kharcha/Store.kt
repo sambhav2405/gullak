@@ -1,0 +1,312 @@
+package com.sambhavjain.kharcha
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.mutableIntStateOf
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+/** App की private storage में SQLite. कुछ भी phone से बाहर नहीं जाता। */
+class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", null, 9) {
+    private val prefs = c.getSharedPreferences("p", 0)
+    companion object {
+        @Volatile private var inst: Store? = null
+        fun get(c: Context) = inst ?: synchronized(this) { inst ?: Store(c.applicationContext).also { inst = it } }
+        /** बदलते ही UI दोबारा पढ़ता है */
+        val version = mutableIntStateOf(0)
+        val builtIn = listOf("Food", "Nashta", "Chai", "Canteen", "Sabzi", "Grocery", "Travel", "Petrol", "Bill", "Recharge", "Shopping", "Sehat", "Study", "Fun", "Family", "Friends", "Loan", "Refund", "Income", "Other")
+        /** bulk scan के बीच हर row पर UI को न जगाओ */
+        @Volatile private var quiet = false
+    }
+
+    // पढ़ने वाले लिखने वाले का इंतज़ार न करें (वरना screen अटकती है)
+    override fun onConfigure(db: SQLiteDatabase) { db.enableWriteAheadLogging() }
+
+    private fun changed() { if (!quiet) Handler(Looper.getMainLooper()).post { version.intValue++ } }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE tx(id INTEGER PRIMARY KEY, time INTEGER, amount INTEGER, account TEXT, party TEXT, ref TEXT, balance INTEGER, note TEXT, category TEXT, source TEXT, dedup TEXT UNIQUE, skip INTEGER DEFAULT 0)")
+        db.execSQL("CREATE TABLE rule(id INTEGER PRIMARY KEY, amount INTEGER, party TEXT, account TEXT, note TEXT, category TEXT)")
+        db.execSQL("CREATE TABLE cat(name TEXT PRIMARY KEY)")
+        db.execSQL("CREATE TABLE gone(dedup TEXT PRIMARY KEY)")
+        db.execSQL("CREATE TABLE payee(upi TEXT PRIMARY KEY, name TEXT, category TEXT)")
+    }
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        // पुरानी table पहले (v2 से) बनी हो या अभी, column एक बार जुड़े
+        // "dost" पहले गलती से Nashta में जाता था
+        if (old < 5) db.execSQL("UPDATE tx SET category='Friends' WHERE category='Nashta' AND lower(note) LIKE '%dost%'")
+        if (old in 2..3) db.execSQL("ALTER TABLE payee ADD COLUMN category TEXT")
+        if (old < 3) db.execSQL("CREATE TABLE IF NOT EXISTS gone(dedup TEXT PRIMARY KEY)")
+        if (old < 2) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS payee(upi TEXT PRIMARY KEY, name TEXT, category TEXT)")
+            for (table in listOf("tx", "rule")) db.execSQL("UPDATE $table SET category='Income' WHERE category='कमाई'")
+            db.execSQL("UPDATE tx SET note='Missed payment' WHERE note='छूटा हुआ'")
+            db.execSQL("UPDATE tx SET note='Cash received' WHERE note='cash मिला'")
+        }
+        if (old < 8) db.execSQL("ALTER TABLE tx ADD COLUMN skip INTEGER DEFAULT 0")
+        if (old < 7) {
+            db.execSQL("UPDATE tx SET category='Loan' WHERE category='Udhaar'")
+            db.execSQL("UPDATE rule SET category='Loan' WHERE category='Udhaar'")
+        }
+        // पहले दुकान का नाम note में भर जाता था; वह अब सिर्फ़ शीर्षक में दिखता है
+        if (old in 2..5) db.execSQL("UPDATE tx SET note='' WHERE note!='' AND (lower(note)=lower(party) OR source='statement' OR EXISTS(SELECT 1 FROM payee p WHERE lower(p.upi)=lower(tx.party) AND lower(p.name)=lower(tx.note)))")
+        if (old < 9) prefs.edit().remove("synced").apply()
+    }
+
+    /** keys छोटे अक्षरों में */
+    fun names(): Map<String, String> = readableDatabase.rawQuery("SELECT upi,name FROM payee", null).use { c ->
+        buildMap { while (c.moveToNext()) put(c.getString(0).lowercase(), c.getString(1)) }
+    }
+    private fun payeeCategory(party: String): String = readableDatabase.rawQuery("SELECT category FROM payee WHERE lower(upi)=lower(?)", arrayOf(party))
+        .use { if (it.moveToFirst()) it.getString(0).orEmpty() else "" }
+
+    fun setName(upi: String, name: String, category: String = "") {
+        if (upi.isEmpty()) return
+        val keep = category.ifEmpty { payeeCategory(upi) }
+        writableDatabase.delete("payee", "lower(upi)=lower(?)", arrayOf(upi))
+        if (name.isNotBlank() && !name.trim().equals(upi, true))
+            writableDatabase.insert("payee", null, ContentValues().apply { put("upi", upi); put("name", name.trim()); put("category", keep) })
+        changed()
+    }
+
+    /** payment app की notification से नाम. SMS अभी न आया हो तो थोड़ी देर याद रखो। */
+    @Synchronized fun learn(amount: Long, name: String, time: Long) {
+        val tx = matchAlert(query("WHERE amount=? AND time BETWEEN ? AND ?", "$amount", "${time - 600_000}", "${time + 600_000}"), names(), amount, time)
+        if (tx != null) setName(tx.party, name)
+        else prefs.edit().putString("alert", "$amount|$time|$name").apply()
+    }
+
+    private fun applyWaiting(t: Tx) {
+        val (amount, time, name) = prefs.getString("alert", null)?.split('|', limit = 3) ?: return
+        if (matchAlert(listOf(t), names(), amount.toLong(), time.toLong()) == null) return
+        setName(t.party, name)
+        prefs.edit().remove("alert").apply()
+    }
+
+    /**
+     * जिनकी category खाली या Other है, उन्हें दुकान के नाम (या पहले आपकी चुनी category) से बाँटो.
+     * आपकी चुनी हुई category कभी नहीं बदलती।
+     */
+    @Synchronized fun autoSort(): Int {
+        val names = names()
+        var sorted = 0
+        quiet = true
+        try {
+            for (t in txs()) {
+                if (t.amount >= 0 || t.party.isEmpty() || (t.category.isNotEmpty() && t.category != "Other")) continue
+                val name = findName(names, t.party) ?: t.party
+                val cat = payeeCategory(t.party).ifEmpty { nameCategory(name) }
+                if (cat.isEmpty() || cat == "Other") continue
+                update(t.id) { put("category", cat) }
+                sorted++
+            }
+        } finally { quiet = false; if (sorted > 0) changed() }
+        return sorted
+    }
+
+    /** आपने category चुनी तो इस UPI के अगले payments में वही लगे */
+    private fun rememberCategory(party: String, category: String) {
+        if (party.isEmpty() || category in listOf("", "Other", "Loan", "Refund")) return
+        val name = findName(names(), party) ?: return
+        writableDatabase.delete("payee", "lower(upi)=lower(?)", arrayOf(party))
+        writableDatabase.insert("payee", null, ContentValues().apply { put("upi", party); put("name", name); put("category", category) })
+    }
+
+    class Report(val total: Int, val matched: Int, val named: Int, val missed: List<Entry>, val older: List<Entry>, val sorted: Int)
+
+    /** statement के UTR को SMS के Ref से मिलाओ: UPI id को नाम दो और छूटे payments बताओ. आपका रखा नाम नहीं बदलता। */
+    @Synchronized fun applyStatement(entries: List<Entry>): Report {
+        val byRef = entries.associateBy { it.ref }
+        val known = names().toMutableMap()
+        val txs = txs()
+        var named = 0
+        quiet = true
+        try {
+            for (t in txs) {
+                val e = byRef[t.ref] ?: continue
+                if (t.party.isEmpty() && e.name.isNotEmpty()) {
+                    writableDatabase.update("tx", ContentValues().apply { put("party", e.name) }, "id=?", arrayOf("${t.id}"))
+                    named++
+                } else if (t.party.isNotEmpty() && '@' in t.party && findName(known, t.party) == null) {
+                    setName(t.party, e.name); known[t.party.lowercase()] = e.name; named++
+                }
+            }
+        } finally { quiet = false; changed() }
+        val sorted = autoSort()
+        val missing = notInApp(entries, txs)
+        // पहले SMS से पुरानी entries "छूटी हुई" नहीं, बस पुराना इतिहास हैं
+        val since = txs.filter { it.source == "sms" }.minOfOrNull { it.time } ?: Long.MAX_VALUE
+        return Report(entries.size, entries.size - missing.size, named, missing.filter { it.time >= since }, missing.filter { it.time < since }, sorted)
+    }
+
+    fun addEntries(entries: List<Entry>): Int {
+        val upiByName = names().entries.associate { it.value.lowercase() to it.key }
+        val fullAccounts = txs().map { it.account }.filter { it.length >= 4 }.distinct()
+        var added = 0
+        quiet = true
+        try {
+            for (e in entries) {
+                val acc = if (e.account.length in 1..3) fullAccounts.filter { it.endsWith(e.account) }.singleOrNull() ?: e.account else e.account
+                val party = upiByName[e.name.lowercase()] ?: e.name
+                val guess = nameCategory(e.name).ifEmpty { "Other" }
+                val t = Tx(time = e.time, amount = e.amount, account = acc, party = party, ref = e.ref,
+                    category = if (e.amount > 0) "Income" else payeeCategory(party).ifEmpty { guess }, source = "statement")
+                if (add(t, "$acc:${e.amount}:${e.ref}") != null) added++
+            }
+        } finally { quiet = false; changed() }
+        autoSort()
+        return added
+    }
+
+    /** नई से पुरानी */
+    fun txs(): List<Tx> = query("ORDER BY time DESC, id DESC")
+
+    private fun query(tail: String, vararg args: String): List<Tx> = readableDatabase.rawQuery("SELECT id,time,amount,account,party,ref,balance,note,category,source,skip FROM tx $tail", args).use { c ->
+        buildList {
+            while (c.moveToNext()) add(Tx(c.getLong(0), c.getLong(1), c.getLong(2), c.getString(3), c.getString(4), c.getString(5),
+                if (c.isNull(6)) null else c.getLong(6), c.getString(7), c.getString(8), c.getString(9), c.getInt(10) == 1))
+        }
+    }
+    fun tx(id: Long) = query("WHERE id=?", "$id").firstOrNull()
+
+    private fun update(id: Long, block: ContentValues.() -> Unit) {
+        writableDatabase.update("tx", ContentValues().apply(block), "id=?", arrayOf("$id")); changed()
+    }
+
+    /** जुड़ा तो Tx, पहले से था तो null. rule अपने-आप लगता है। */
+    @Synchronized fun add(t: Tx, dedup: String? = null): Tx? {
+        if (dedup != null) {
+            if (isGone(dedup)) return null
+            val old = query("WHERE dedup=?", dedup).firstOrNull()
+                ?: if (t.source == "sms" && t.ref.isNotEmpty()) query("WHERE ref=? AND amount=? AND source='statement'", t.ref, "${t.amount}").firstOrNull() else null
+            if (old != null) {
+                // statement से पहले जुड़ा था; अब SMS आया तो balance और UPI id भर दो
+                if (old.source == "statement" && t.source == "sms") {
+                    writableDatabase.update("tx", ContentValues().apply {
+                        put("balance", t.balance); put("party", t.party.ifEmpty { old.party }); put("source", "sms")
+                        if (t.account.isNotEmpty() && old.account.length < t.account.length) put("account", t.account)
+                    }, "id=?", arrayOf("${old.id}"))
+                    if (old.party.isNotEmpty() && t.party.isNotEmpty() && findName(names(), t.party) == null) setName(t.party, old.party)
+                    changed()
+                }
+                return null
+            }
+        }
+        var x = t
+        if (x.note.isEmpty()) {
+            val r = matchRule(rules(), x)
+            val u = if (r == null) usual(query("WHERE party=? AND amount=? AND note!='' ORDER BY time DESC LIMIT 1", x.party, "${x.amount}"), x) else null
+            x = when {
+                r != null -> x.copy(note = r.note, category = r.category)
+                u != null -> x.copy(note = u.note, category = u.category)
+                x.amount > 0 && x.category.isEmpty() -> x.copy(category = "Income")
+                else -> x.copy(category = x.category.ifEmpty { payeeCategory(x.party) })
+            }
+        }
+        if (x.amount < 0 && x.party.isNotEmpty() && x.category.isEmpty()) {
+            val name = findName(names(), x.party) ?: x.party
+            val cat = nameCategory(name)
+            if (cat.isNotEmpty()) x = x.copy(category = cat)
+        }
+        val id = writableDatabase.insertWithOnConflict("tx", null, ContentValues().apply {
+            put("time", x.time); put("amount", x.amount); put("account", x.account); put("party", x.party); put("ref", x.ref)
+            put("balance", x.balance); put("note", x.note); put("category", x.category); put("source", x.source); put("dedup", dedup)
+        }, SQLiteDatabase.CONFLICT_IGNORE)
+        if (id < 0) return null
+        applyWaiting(x.copy(id = id))
+        changed()
+        return x.copy(id = id)
+    }
+
+    fun setNote(id: Long, text: String): Tx? {
+        val (cat, note) = readNote(text, categories(), txs().filter { it.id != id })
+        update(id) { put("note", note); put("category", cat) }
+        return tx(id)
+    }
+    fun edit(id: Long, note: String, category: String) {
+        update(id) { put("note", note.trim()); put("category", category) }
+        tx(id)?.let { if (it.amount < 0) rememberCategory(it.party, category) }
+    }
+    fun setSkip(id: Long, skip: Boolean) = update(id) { put("skip", if (skip) 1 else 0) }
+    fun delete(id: Long) {
+        writableDatabase.execSQL("INSERT OR IGNORE INTO gone SELECT dedup FROM tx WHERE id=? AND dedup IS NOT NULL", arrayOf(id))
+        writableDatabase.delete("tx", "id=?", arrayOf("$id")); changed()
+    }
+    private fun isGone(dedup: String) = readableDatabase.rawQuery("SELECT 1 FROM gone WHERE dedup=?", arrayOf(dedup)).use { it.moveToFirst() }
+
+    fun rules(): List<Rule> = readableDatabase.rawQuery("SELECT id,amount,party,account,note,category FROM rule ORDER BY id DESC", null).use { c ->
+        buildList { while (c.moveToNext()) add(Rule(c.getLong(0), if (c.isNull(1)) null else c.getLong(1), c.getString(2), c.getString(3), c.getString(4), c.getString(5))) }
+    }
+    fun addRule(r: Rule) {
+        writableDatabase.insert("rule", null, ContentValues().apply { put("amount", r.amount); put("party", r.party); put("account", r.account); put("note", r.note); put("category", r.category) })
+        // पुराने बिना नाम वाले payments पर भी
+        for (t in txs().filter { it.note.isEmpty() }) if (matchRule(listOf(r), t) != null) update(t.id) { put("note", r.note); put("category", r.category) }
+        changed()
+    }
+    fun deleteRule(id: Long) { writableDatabase.delete("rule", "id=?", arrayOf("$id")); changed() }
+
+    fun categories(): List<String> = (builtIn + readableDatabase.rawQuery("SELECT name FROM cat ORDER BY name", null).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }).distinctBy { it.lowercase() }
+    fun addCategory(name: String) {
+        val n = name.trim()
+        if (n.isEmpty() || categories().any { it.equals(n, true) }) return
+        writableDatabase.insert("cat", null, ContentValues().apply { put("name", n) }); changed()
+    }
+
+    fun take(sender: String, body: String, time: Long): Tx? {
+        val raw = parseSms(sender, body) ?: return null
+        val acc = if (raw.account.isNotEmpty()) raw.account
+        else query("WHERE source='sms' AND length(account)>=4").map { it.account }.distinct().singleOrNull().orEmpty()
+        val s = if (acc == raw.account) raw else raw.copy(account = acc)
+        return add(Tx(time = time, amount = s.amount, account = s.account, party = s.party, ref = s.ref, balance = s.balance), dedupKey(s, body))
+    }
+
+    data class Scan(val bank: Int, val added: List<Tx>, val latest: Long)
+
+    /**
+     * Inbox पढ़ो. पहली बार या full=true पर पूरा, वरना पिछले 7 दिन (कोई SMS छूटा हो तो पकड़ में आए).
+     * पहले से जुड़े SMS दोबारा नहीं जुड़ते।
+     */
+    @Synchronized fun sync(c: Context, full: Boolean = false): Scan {
+        val prefs = c.getSharedPreferences("p", 0)
+        val last = prefs.getLong("synced", 0)
+        val now = System.currentTimeMillis()
+        val since = if (full || last == 0L) 0L else minOf(last, now - 7 * 86_400_000L)
+        var bank = 0
+        var latest = 0L
+        val found = mutableListOf<Tx>()
+        quiet = true
+        try { c.contentResolver.query(Uri.parse("content://sms/inbox"), arrayOf("address", "body", "date"), "date>?",
+            arrayOf("$since"), "date ASC")?.use { q ->
+            while (q.moveToNext()) {
+                val from = q.getString(0) ?: continue
+                val body = q.getString(1) ?: continue
+                if (parseSms(from, body) == null) continue
+                bank++
+                latest = q.getLong(2)
+                take(from, body, latest)?.let { found += it }
+            }
+            val smsAccs = query("WHERE source='sms' AND length(account)>=4").map { it.account }.distinct()
+            if (smsAccs.size == 1) {
+                writableDatabase.execSQL("UPDATE tx SET account=? WHERE source='sms' AND account=''", arrayOf(smsAccs[0]))
+            }
+        } ?: return Scan(0, emptyList(), 0)
+        } finally { quiet = false; if (found.isNotEmpty()) changed() }
+        prefs.edit().putLong("synced", now).apply()
+        return Scan(bank, if (last == 0L) emptyList() else found, latest)
+    }
+
+    fun csv(): String {
+        val f = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+        // = + - @ से शुरू होने वाला text spreadsheet में formula न बने
+        fun q(s: String) = "\"" + (if (s.isNotEmpty() && s[0] in "=+-@") "'$s" else s).replace("\"", "\"\"") + "\""
+        fun r(p: Long) = "%.2f".format(Locale.US, p / 100.0)
+        return "date,amount,account,party,category,note,balance\n" + txs().joinToString("\n") {
+            listOf(f.format(it.time), r(it.amount), q(it.account), q(it.party), q(it.category), q(it.note), it.balance?.let(::r).orEmpty()).joinToString(",")
+        }
+    }
+}

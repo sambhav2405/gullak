@@ -1,0 +1,13 @@
+<resources>
+    <style name="App" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/cream</item>
+    </style>
+    <style name="Quick" parent="android:Theme.Material.Light.Dialog.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowMinWidthMajor">100%</item>
+        <item name="android:windowMinWidthMinor">100%</item>
+    </style>
+    <color name="cream">#FFF0E2</color>
+    <color name="coral">#FF7D68</color>
+    <color name="icon_bg">#12A877</color>
+</resources>

@@ -1,0 +1,841 @@
+package com.sambhavjain.kharcha
+
+/* शुद्ध logic: कोई Android import नहीं, ताकि test हो सके। पैसे हमेशा paise (Long) में। */
+
+data class Sms(val amount: Long, val account: String, val party: String, val ref: String, val balance: Long?)
+
+data class Tx(
+    val id: Long = 0, val time: Long, val amount: Long, val account: String, val party: String = "",
+    val ref: String = "", val balance: Long? = null, val note: String = "", val category: String = "", val source: String = "sms", val skip: Boolean = false
+)
+
+data class Rule(val id: Long = 0, val amount: Long? = null, val party: String = "", val account: String = "", val note: String, val category: String)
+
+data class Gap(val account: String, val time: Long, val expected: Long, val actual: Long) {
+    /** धनात्मक = इतनी debit छूटी, ऋणात्मक = इतनी credit छूटी */
+    val missing get() = expected - actual
+}
+
+private const val MONEY = """(?:Rs\.?|INR|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)"""
+private val amountRe = Regex(MONEY, RegexOption.IGNORE_CASE)
+private val balanceRe = Regex("""(?:Avl\.?\s*Bal|Avbl\.?\s*Bal|Total\s*Bal|Clear\s*Bal|Available\s*Balance|Balance|Bal)\s*(?:is|amt|amount)?\s*[:\-]?\s*$MONEY""", RegexOption.IGNORE_CASE)
+private val accountRe = Regex("""(?:A/\s*C|Acct?|Account)\.?\s*(?:No\.?)?\s*[:\-]?\s*[Xx*.\s]*(\d{3,})""", RegexOption.IGNORE_CASE)
+private val refRe = Regex("""(?:Ref|UTR|RRN)(?:\s*No)?\.?\s*[:\-]?\s*(\d{6,})""", RegexOption.IGNORE_CASE)
+private val debitRe = Regex("""\bDr\.?\s+from\s+(?:your\s+)?A/C|\bdebited\b|\bwithdraw(?:n|al)\b|\bspent\b""", RegexOption.IGNORE_CASE)
+private val creditRe = Regex("""\bCr\.?\s+to\s+(?:your\s+)?A/C|\bcredited\b|\bdeposited\b|\breceived\b""", RegexOption.IGNORE_CASE)
+private val junkRe = Regex("""\bOTP\b|one[\s-]*time|will\s+(?:shortly\s+)?be\s+(?:auto[\s-]*)?(?:debited|deducted|charged|paid)|has\s+requested|requesting|\bfailed\b|\bdeclined\b|\boffer\b|\bloan\b""", RegexOption.IGNORE_CASE)
+private val toRe = Regex("""(?:Cr\.?\s+to|\bto\b|\bat\b)\s+(?!A/\s*C)([A-Za-z0-9._\-]+@[A-Za-z0-9]+|[A-Z][A-Za-z0-9 &.\-]{2,30}?)(?=\.\s|\s+Ref|\s+Avl|\s+on\s|\s*\(|,|$)""")
+private val byRe = Regex("""(?:\bby\b|\bfrom\b)\s+(?!A/\s*C|your|UPI\b)([A-Za-z0-9._\-]+@[A-Za-z0-9]+|[A-Z][A-Za-z0-9 &\-]{2,30}?)(?=\.?\s|,|\(|$)""")
+private val yourAccountRe = Regex("""\byour\s+(?:account|a/\s*c)\b""", RegexOption.IGNORE_CASE)
+
+fun paise(s: String): Long? = s.replace(",", "").trim().toBigDecimalOrNull()?.movePointRight(2)?.toLong()
+
+/** बैंक का payment SMS हो तो पढ़ो, वरना null. निजी number से आया SMS कभी नहीं गिना जाता। */
+fun parseSms(sender: String, body: String): Sms? {
+    if (sender.none { it.isLetter() }) return null
+    if (junkRe.containsMatchIn(body)) return null
+    val foundAcc = accountRe.find(body)?.groupValues?.get(1)?.takeLast(4)
+    val ref = refRe.find(body)?.groupValues?.get(1).orEmpty()
+    val bal = balanceRe.find(body)
+    val account = foundAcc ?: if (yourAccountRe.containsMatchIn(body) && (ref.isNotEmpty() || bal != null)) "" else return null
+    val d = debitRe.find(body)
+    val c = creditRe.find(body)
+    val debit = when {
+        d == null && c == null -> return null
+        d == null -> false
+        c == null -> true
+        else -> d.range.first < c.range.first
+    }
+    val amount = amountRe.findAll(body).firstOrNull { bal == null || it.range.first !in bal.range }?.let { paise(it.groupValues[1]) } ?: return null
+    if (amount <= 0) return null
+    val party = (if (debit) toRe else byRe).find(body)?.groupValues?.get(1)?.trim().orEmpty()
+    return Sms(if (debit) -amount else amount, account, party, ref, bal?.let { paise(it.groupValues[1]) })
+}
+
+/** एक ही SMS दोबारा (live + inbox) न जुड़े */
+fun dedupKey(s: Sms, body: String) = if (s.ref.isNotEmpty()) "${s.account}:${s.amount}:${s.ref}" else "b:${body.trim().hashCode()}:${body.length}"
+
+private val inOrder = compareBy<Tx>({ it.time }, { it.id })
+
+/** हर account में पिछले SMS balance + बीच के लेन-देन = नया balance होना चाहिए */
+fun findGaps(txs: List<Tx>): List<Gap> = txs.filter { it.account.isNotEmpty() }.groupBy { it.account }.flatMap { (acc, list) ->
+    val out = mutableListOf<Gap>()
+    var last: Long? = null
+    var since = 0L
+    for (t in list.sortedWith(inOrder)) {
+        since += t.amount
+        val b = t.balance ?: continue
+        val prev = last
+        if (prev != null && prev + since != b) out += Gap(acc, t.time, prev + since, b)
+        last = b
+        since = 0
+    }
+    out
+}
+
+fun balances(txs: List<Tx>): Map<String, Long> = txs.filter { it.balance != null }.groupBy { it.account }
+    .mapValues { (_, l) -> l.maxWith(inOrder).balance!! }.toSortedMap()
+
+/** सबसे ख़ास rule जीतता है (किसे > रकम > account) */
+fun matchRule(rules: List<Rule>, t: Tx): Rule? = rules.filter { r ->
+    t.amount < 0 && (r.amount != null || r.party.isNotBlank()) &&
+        (r.amount == null || r.amount == -t.amount) &&
+        (r.party.isBlank() || t.party.contains(r.party.trim(), true)) &&
+        (r.account.isBlank() || r.account == t.account)
+}.maxByOrNull { (if (it.party.isNotBlank()) 4 else 0) + (if (it.amount != null) 2 else 0) + (if (it.account.isNotBlank()) 1 else 0) }
+
+val defaultWords = linkedMapOf(
+    "chai" to "Chai", "dost" to "Friends", "friend" to "Friends", "nashta" to "Nashta", "poha" to "Nashta", "samosa" to "Nashta", "chole bhature" to "Nashta",
+    "coffee" to "Chai", "canteen" to "Canteen", "khana" to "Food", "dinner" to "Food", "lunch" to "Food",
+    "sabzi" to "Sabzi", "fruit" to "Sabzi", "kirana" to "Grocery", "doodh" to "Grocery", "petrol" to "Petrol", "diesel" to "Petrol",
+    "auto" to "Travel", "metro" to "Travel", "bus" to "Travel", "recharge" to "Recharge", "bijli" to "Bill", "kiraya" to "Bill",
+    "dawai" to "Sehat", "udhaar" to "Loan", "loan" to "Loan", "refund" to "Refund", "ghumna" to "Travel", "trip" to "Travel", "party" to "Fun", "juice" to "Chai", "lassi" to "Chai", "ice cream" to "Food", "momos" to "Nashta", "pizza" to "Food", "burger" to "Food", "mess" to "Canteen", "rent" to "Bill", "laundry" to "Bill", "salon" to "Shopping", "gift" to "Shopping", "mummy" to "Family", "papa" to "Family", "ghar" to "Family", "gym" to "Sehat", "cricket" to "Fun", "copy pen" to "Study", "fees" to "Study", "movie" to "Fun", "kapde" to "Shopping"
+)
+
+/** सबसे ज़्यादा बार इस्तेमाल हुई category पहले (हाल वाली नहीं) */
+fun ranked(categories: List<String>, history: List<Tx>): List<String> {
+    val uses = history.groupingBy { it.category }.eachCount()
+    return categories.sortedByDescending { uses[it] ?: 0 }
+}
+
+/** अगली बार hour:minute कब होगा */
+fun nextAt(now: Long, hour: Int, minute: Int): Long = java.util.Calendar.getInstance().apply {
+    timeInMillis = now
+    set(java.util.Calendar.HOUR_OF_DAY, hour); set(java.util.Calendar.MINUTE, minute); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+    if (timeInMillis <= now) add(java.util.Calendar.DATE, 1)
+}.timeInMillis
+
+/** इसी UPI को इतनी ही रकम पहले दी थी तो वही नाम अपने-आप। history नई से पुरानी। */
+fun usual(history: List<Tx>, t: Tx): Tx? = if (t.amount >= 0 || t.party.isEmpty()) null
+    else history.firstOrNull { it.party == t.party && it.amount == t.amount && it.note.isNotEmpty() && it.category != "Loan" && it.category != "Refund" }
+
+/**
+ * "nashta chole bhature" -> (Nashta, chole bhature). पहला शब्द category हो तो वही,
+ * वरना पुराने नोट या जाने-पहचाने शब्द से अंदाज़ा। 1-2 अक्षर पूरे शब्द में बदलते हैं ("c" -> chai).
+ */
+fun readNote(text: String, categories: List<String>, history: List<Tx>): Pair<String, String> {
+    var note = text.trim().replace(Regex("\\s+"), " ")
+    if (note.isEmpty()) return "" to ""
+    if (note.length <= 2) suggest(note, "", history, 1).firstOrNull()?.let { note = it }
+    val first = note.substringBefore(' ')
+    categories.firstOrNull { it.equals(first, true) }?.let { c ->
+        return c to note.substringAfter(' ', "").ifEmpty { c.lowercase() }
+    }
+    val cat = history.firstOrNull { it.note.equals(note, true) && it.category.isNotEmpty() }?.category
+        ?: defaultWords.entries.firstOrNull { note.contains(it.key, true) }?.value ?: "Other"
+    return cat to note
+}
+
+/** popup में दिखने वाले शब्द, इसी क्रम में */
+val quickWords = listOf("dost", "chai", "nashta", "khana", "loan", "ghumna", "movie", "poha", "samosa", "chole bhature", "coffee", "dinner", "lunch",
+    "auto", "bus", "metro", "petrol", "recharge", "kirana", "sabzi", "doodh", "fruit", "dawai", "juice", "lassi", "ice cream", "momos", "pizza", "burger",
+    "party", "trip", "canteen", "mess", "kapde", "copy pen", "fees", "gift", "salon", "laundry", "rent", "bijli", "mummy", "papa", "ghar", "gym", "cricket")
+
+/** आपके सबसे ज़्यादा लिखे शब्द पहले, फिर तय सूची. दुकानों के नाम कभी सुझाव नहीं बनते। */
+fun suggest(typed: String, party: String, history: List<Tx>, limit: Int = 5): List<String> {
+    val used = history.filter { it.note.isNotBlank() && it.note.length <= 24 && it.amount < 0 && it.source != "statement" && it.source != "gap" }
+    fun ranked(l: List<Tx>) = l.groupingBy { it.note.lowercase() }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+    val all = (ranked(used.filter { party.isNotEmpty() && it.party == party }) + ranked(used) + quickWords).distinct()
+    val q = typed.trim().lowercase()
+    return all.filter { w -> q.isEmpty() || w.startsWith(q) || w.split(' ').any { it.startsWith(q) } }.take(limit)
+}
+
+/** उधार खर्च नहीं है; refund आया तो उतना खर्च घट जाता है */
+fun spent(txs: List<Tx>): Long = (-txs.filter { it.amount < 0 && it.category != "Loan" && !it.skip }.sumOf { it.amount } -
+    txs.filter { it.amount > 0 && it.category == "Refund" }.sumOf { it.amount }).coerceAtLeast(0)
+
+/** असली कमाई: refund और लौटा हुआ उधार इसमें नहीं */
+fun earned(txs: List<Tx>): Long = txs.filter { it.amount > 0 && it.category != "Refund" && it.category != "Loan" }.sumOf { it.amount }
+
+/** जिसका अभी न नोट है न category, वही "नाम बाकी" */
+val Tx.open: Boolean get() = amount < 0 && note.isEmpty() && (category.isEmpty() || category == "Other") && source != "statement"
+
+/* ---------- UPI id से नाम ---------- */
+
+/** QR के अंदर लिखी जानकारी: upi://pay?pa=..&pn=..&mc=.. */
+data class Payee(val upi: String, val name: String, val mcc: String)
+
+fun parseUpiQr(raw: String): Payee? {
+    if (!raw.trim().startsWith("upi://pay", true)) return null
+    val q = raw.substringAfter('?', "").split('&').mapNotNull {
+        val k = it.substringBefore('=').lowercase()
+        runCatching { k to java.net.URLDecoder.decode(it.substringAfter('=', ""), "UTF-8").trim() }.getOrNull()
+    }.toMap()
+    val upi = q["pa"]?.takeIf { '@' in it } ?: return null
+    return Payee(upi, q["pn"].orEmpty(), q["mc"].orEmpty())
+}
+
+/** दुकान का merchant code -> category */
+fun mccCategory(mcc: String): String = when (mcc) {
+    "5411", "5422", "5451", "5499" -> "Grocery"
+    "5441", "5462", "5811", "5812", "5813", "5814" -> "Food"
+    "5541", "5542" -> "Petrol"
+    "5912", "8011", "8021", "8062", "8099" -> "Sehat"
+    "4111", "4121", "4131", "4112" -> "Travel"
+    "4814", "4899" -> "Recharge"
+    "4900" -> "Bill"
+    "5311", "5621", "5651", "5661", "5691" -> "Shopping"
+    "5942", "5943", "8211", "8220", "8299" -> "Study"
+    "7832", "7922", "7996" -> "Fun"
+    else -> ""
+}
+
+/** names की keys छोटे अक्षरों में। bank कभी UPI id काट देता है, इसलिए लंबे prefix को भी मानो। */
+fun findName(names: Map<String, String>, party: String): String? {
+    val p = party.lowercase()
+    if (p.isEmpty()) return null
+    names[p]?.let { return it }
+    if (p.length < 8 || '@' !in p) return null
+    return names.entries.filter { it.key.startsWith(p) }.map { it.value }.distinct().singleOrNull()
+}
+
+data class Entry(val ref: String, val name: String, val amount: Long, val time: Long, val account: String)
+
+private val dateLine = Regex("""^([A-Z][a-z]{2,8}) (\d{1,2}), (\d{4})""")
+private val clock = Regex("""\b(\d{1,2}:\d{2})(?::\d{2})?\s*([ap]m)\b""", RegexOption.IGNORE_CASE)
+private val entryLine = Regex("""^(.*?)\s*\b(DEBIT|CREDIT)\b\s*(?:₹|INR|Rs\.?)\s*([0-9][0-9,]*(?:\.\d{1,2})?)""")
+private val utrLine = Regex("""UTR(?:\s*No\.?)?\s*[:.\-]?\s*(\d{12})\b""", RegexOption.IGNORE_CASE)
+private val paidBy = Regex("""(?:Paid by|Credited to|Debited from)\s*[Xx*]*(\d{4})""", RegexOption.IGNORE_CASE)
+private val prefix = Regex("""^.*?(?:Paid to|Received from|Payment to|Money sent to|Transfer to)(?:\s+|$)""", RegexOption.IGNORE_CASE)
+private val detailLine = Regex("""^(?:Transaction ID|UTR|Paid by|Credited to|Debited from)""", RegexOption.IGNORE_CASE)
+
+/** PhonePe statement का text -> entries. UTR वही है जो bank SMS में Ref है। */
+private val monthMap = mapOf(
+    "jan" to 1, "feb" to 2, "mar" to 3, "apr" to 4, "may" to 5, "jun" to 6,
+    "jul" to 7, "aug" to 8, "sep" to 9, "oct" to 10, "nov" to 11, "dec" to 12
+)
+private val stmtMoneyRe = Regex("""(?:₹|INR|Rs\.?)\s*([0-9][0-9,]*(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE)
+private val gpayDateRe = Regex("""^(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*,?\s+(\d{4})\b""", RegexOption.IGNORE_CASE)
+private val dateRangeRe = Regex("""\d{4}\s*[-–]\s*\d{1,2}\s+[A-Za-z]""")
+private val gpayTitleRe = Regex("""^(Paid\s+to|Sent\s+to|Payment\s+to|Transferred\s+to|Paid\s+for|Received\s+from|Refund\s+from|Cashback\s+from|Reward\s+from)\b(.*)$""", RegexOption.IGNORE_CASE)
+private val gpayRefRe = Regex("""UPI\s*Transaction\s*ID\s*[:.\-]?\s*([A-Za-z0-9]{6,})\b""", RegexOption.IGNORE_CASE)
+private val gpayRefHeadRe = Regex("""UPI\s*Transaction\s*ID\s*[:.\-]?\s*$""", RegexOption.IGNORE_CASE)
+private val gpayAccRe = Regex("""(?:Paid\s+by|Paid\s+to|Credited\s+to|Debited\s+from)\s+.*?(\d{4})\b""", RegexOption.IGNORE_CASE)
+private val gpayNoiseRe = Regex("""^(?:Note:|Powered\s+by|Page\s+\d+\s+of\s+\d+|Transaction\s+statement|Date\s*&\s*time|Sent$|Received$|received\.\s+Any\s+payments)""", RegexOption.IGNORE_CASE)
+
+private val paytmPeriodRe = Regex("""(\d{1,2})\s+([A-Za-z]{3,9})\s*['’]?\s*(\d{2,4})\s*[-–]\s*(\d{1,2})\s+([A-Za-z]{3,9})\s*['’]?\s*(\d{2,4})""", RegexOption.IGNORE_CASE)
+private val paytmDateRe = Regex("""^(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*(?:\s*,?\s*['’]?(\d{2,4}))?(?:\s+(\d{1,2}:\d{2}(?::\d{2})?\s*[ap]m))?$""", RegexOption.IGNORE_CASE)
+private val paytmTitleRe = Regex("""^(Paid\s+to|Money\s+sent\s+to|Sent\s+to|Transfer\s+to|Payment\s+to|Paid\s+for|Recharge\s+of|Bill\s+Payment(?:\s+for)?|Received\s+from|Money\s+received\s+from|Refund\s+from|Cashback\s+(?:from|received))\b(.*)$""", RegexOption.IGNORE_CASE)
+private val paytmRefRe = Regex("""(?:UPI\s*Ref\s*No|Ref\s*No|UTR)\s*[:.\-]?\s*([A-Za-z0-9]{6,})\b""", RegexOption.IGNORE_CASE)
+private val paytmRefHeadRe = Regex("""(?:UPI\s*Ref\s*No|Ref\s*No|UTR)\s*[:.\-]?\s*$""", RegexOption.IGNORE_CASE)
+private val paytmOrderRe = Regex("""Order\s*ID\s*[:.\-]?\s*([A-Za-z0-9]{6,})\b""", RegexOption.IGNORE_CASE)
+private val paytmSignedAmtRe = Regex("""([+-])\s*(?:Rs\.?|₹|INR)\s*([0-9][0-9,]*(?:\.\d{1,2})?)\s*$""", RegexOption.IGNORE_CASE)
+private val paytmPlainAmtRe = Regex("""^(?:Rs\.?|₹|INR)\s*([0-9][0-9,]*(?:\.\d{1,2})?)$""", RegexOption.IGNORE_CASE)
+private val paytmAccRe = Regex("""(?:-\s*|[Xx*]+)(\d{2,4})\s*$""")
+private val paytmStopRe = Regex("""^(?:UPI\s*ID|UPI\s*Ref\s*No|Ref\s*No|Order\s*ID|Transaction\s*ID|Note\s*:|Tag\s*:|Page\s+\d+\s+of\s+\d+|Powered\s+by|For\s+any\s+queries|Contact\s+Us|Passbook\s+Payments|All\s+payments\s+done|Date\s*&|Transaction\s+Details)""", RegexOption.IGNORE_CASE)
+
+private fun cleanName(s: String) = s.replace(Regex("""\s+"""), " ").trim(' ', ',').take(40)
+
+fun parseStatement(text: String): List<Entry> = when {
+    gpayRefRe.containsMatchIn(text) || gpayRefHeadRe.containsMatchIn(text) -> parseGPayStatement(text)
+    paytmRefRe.containsMatchIn(text) || paytmRefHeadRe.containsMatchIn(text) ||
+        text.contains("Passbook Payments History", true) || text.contains("Paytm Statement", true) -> parsePaytmStatement(text)
+    else -> parsePhonePeStatement(text)
+        .ifEmpty { parseGPayStatement(text) }
+        .ifEmpty { parsePaytmStatement(text) }
+}
+
+private fun parseStatementTime(format: java.text.SimpleDateFormat, date: String, time: String): Long =
+    runCatching { format.parse("$date ${time.replace("pm", "PM").replace("am", "AM")}")!!.time }.getOrDefault(0L)
+
+private fun parseGPayStatement(text: String): List<Entry> {
+    val format = java.text.SimpleDateFormat("d MMM yyyy h:mm a", java.util.Locale.ENGLISH)
+    val out = mutableListOf<Entry>()
+    var date = ""
+    var time = "12:00 pm"
+    var name = ""
+    var amount = 0L
+    var ref = ""
+    var account = ""
+    var isDebit = true
+    var inRow = false
+    var sawTitle = false
+    var sawRef = false
+    var expectRef = false
+    var wrapping = false
+    fun flush() {
+        if (ref.isNotEmpty() && amount != 0L && name.isNotEmpty()) {
+            val at = parseStatementTime(format, date, time)
+            if (at > 0) out += Entry(ref, cleanName(name), amount, at, account)
+        }
+        date = ""; time = "12:00 pm"; name = ""; amount = 0; ref = ""; account = ""
+        isDebit = true; inRow = false; sawTitle = false; sawRef = false; expectRef = false; wrapping = false
+    }
+    for (raw in text.lines()) {
+        val line = raw.trim()
+        if (line.isEmpty()) continue
+        val d = if (!dateRangeRe.containsMatchIn(line)) gpayDateRe.find(line) else null
+        if (d != null) {
+            flush()
+            date = "${d.groupValues[1]} ${d.groupValues[2].take(3)} ${d.groupValues[3]}"
+            inRow = true
+            clock.find(line)?.let { time = "${it.groupValues[1]} ${it.groupValues[2].lowercase()}" }
+            continue
+        }
+        if (!inRow) continue
+        if (expectRef) {
+            expectRef = false
+            val idMatch = Regex("""^([A-Za-z0-9]{6,})\b""").find(line)
+            if (idMatch != null) { ref = idMatch.groupValues[1]; continue }
+        }
+        val c = clock.find(line)
+        if (c != null && !sawTitle) {
+            time = "${c.groupValues[1]} ${c.groupValues[2].lowercase()}"
+            if (line.replace(clock, "").trim().isEmpty()) continue
+        }
+        val rm = gpayRefRe.find(line)
+        if (rm != null) {
+            ref = rm.groupValues[1]; sawRef = true; wrapping = false; continue
+        }
+        if (gpayRefHeadRe.containsMatchIn(line)) {
+            sawRef = true; expectRef = true; wrapping = false; continue
+        }
+        if (gpayNoiseRe.containsMatchIn(line)) {
+            wrapping = false; continue
+        }
+        if (!sawTitle && !sawRef) {
+            val t = gpayTitleRe.find(line)
+            if (t != null) {
+                val verb = t.groupValues[1].lowercase()
+                isDebit = !verb.startsWith("received") && !verb.startsWith("refund") && !verb.startsWith("cashback") && !verb.startsWith("reward")
+                var rest = t.groupValues[2]
+                stmtMoneyRe.find(rest)?.let { m ->
+                    paise(m.groupValues[1])?.let { p -> amount = if (isDebit) -p else p }
+                    rest = rest.removeRange(m.range)
+                }
+                name = rest.trim()
+                sawTitle = true
+                wrapping = amount == 0L
+                continue
+            }
+        }
+        if (sawRef || (sawTitle && line.startsWith("Paid by", true))) {
+            val am = gpayAccRe.find(line)
+            if (am != null) {
+                account = am.groupValues[1]; wrapping = false
+                stmtMoneyRe.find(line)?.let { m ->
+                    if (amount == 0L) paise(m.groupValues[1])?.let { p -> amount = if (isDebit) -p else p }
+                }
+                continue
+            }
+        }
+        if (sawTitle && amount == 0L) {
+            val m = stmtMoneyRe.find(line)
+            if (m != null && line.replace(m.value, "").trim().isEmpty()) {
+                paise(m.groupValues[1])?.let { p -> amount = if (isDebit) -p else p }
+                wrapping = false
+                continue
+            }
+        }
+        if (wrapping) {
+            val m = stmtMoneyRe.find(line)
+            if (m != null && amount == 0L) {
+                paise(m.groupValues[1])?.let { p -> amount = if (isDebit) -p else p }
+                val part = line.removeRange(m.range).trim()
+                if (part.isNotEmpty()) name = "$name $part".trim()
+                wrapping = false
+            } else {
+                name = "$name $line".trim()
+            }
+        }
+    }
+    flush()
+    return out.distinctBy { it.ref }
+}
+
+private fun parsePaytmStatement(text: String): List<Entry> {
+    val format = java.text.SimpleDateFormat("d MMM yyyy h:mm a", java.util.Locale.ENGLISH)
+    val period = paytmPeriodRe.find(text)
+    val endMonth = period?.let { monthMap[it.groupValues[5].take(3).lowercase()] } ?: 12
+    val endDay = period?.groupValues?.get(4)?.toIntOrNull() ?: 31
+    var curYear = period?.groupValues?.get(6)?.toIntOrNull()?.let { if (it < 100) 2000 + it else it }
+        ?: java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+    val endMD = endMonth * 100 + endDay
+    var prevMD = -1
+
+    val out = mutableListOf<Entry>()
+    var date = ""
+    var time = "12:00 pm"
+    var name = ""
+    var amount = 0L
+    var ref = ""
+    var account = ""
+    var isDebit = true
+    var inRow = false
+    var sawTitle = false
+    var sawRef = false
+    var inNote = false
+    var expectRef = false
+    var wrapping = false
+    fun flush() {
+        if (ref.isNotEmpty() && amount != 0L && name.isNotEmpty()) {
+            val at = parseStatementTime(format, date, time)
+            if (at > 0) out += Entry(ref, cleanName(name), amount, at, account)
+        }
+        date = ""; time = "12:00 pm"; name = ""; amount = 0; ref = ""; account = ""
+        isDebit = true; inRow = false; sawTitle = false; sawRef = false; inNote = false; expectRef = false; wrapping = false
+    }
+    val hasHistoryBanner = text.contains("Passbook Payments History", true)
+    var started = !hasHistoryBanner
+    for (raw in text.lines()) {
+        val line = raw.trim()
+        if (line.isEmpty()) continue
+        if (!started) {
+            if (line.contains("Passbook Payments History", true)) started = true
+            continue
+        }
+        val d = if (!wrapping) paytmDateRe.find(line) else null
+        if (d != null) {
+            flush()
+            val day = d.groupValues[1].toInt()
+            val monStr = d.groupValues[2].take(3)
+            val mon = monthMap[monStr.lowercase()] ?: 1
+            val explicitYr = d.groupValues[3].toIntOrNull()?.let { if (it < 100) 2000 + it else it }
+            val yr = explicitYr ?: run {
+                val md = mon * 100 + day
+                if (prevMD == -1) { if (md > endMD + 5) curYear-- }
+                else if (md > prevMD + 5) curYear--
+                prevMD = md
+                curYear
+            }
+            date = "$day $monStr $yr"
+            if (d.groupValues[4].isNotEmpty()) {
+                clock.find(d.groupValues[4])?.let { time = "${it.groupValues[1]} ${it.groupValues[2].lowercase()}" }
+            }
+            inRow = true
+            continue
+        }
+        if (!inRow) continue
+        if (expectRef) {
+            expectRef = false
+            val idMatch = Regex("""^([A-Za-z0-9]{6,})\b""").find(line)
+            if (idMatch != null) { ref = idMatch.groupValues[1]; continue }
+        }
+        val c = if (!sawTitle) clock.find(line) else null
+        if (c != null && line.replace(clock, "").trim().isEmpty()) {
+            time = "${c.groupValues[1]} ${c.groupValues[2].lowercase()}"
+            continue
+        }
+        val rm = paytmRefRe.find(line)
+        if (rm != null) {
+            ref = rm.groupValues[1]; sawRef = true; wrapping = false; inNote = false; continue
+        }
+        if (paytmRefHeadRe.containsMatchIn(line)) {
+            sawRef = true; expectRef = true; wrapping = false; inNote = false; continue
+        }
+        if (ref.isEmpty()) {
+            val om = paytmOrderRe.find(line)
+            if (om != null) {
+                ref = om.groupValues[1]; sawRef = true; wrapping = false; inNote = false; continue
+            }
+        }
+        if (line.startsWith("Note:", true)) {
+            inNote = true; wrapping = false; continue
+        }
+        if (line.startsWith("Tag:", true) || line.startsWith("#")) {
+            inNote = false; wrapping = false; continue
+        }
+        if (paytmStopRe.containsMatchIn(line)) {
+            wrapping = false; inNote = false; continue
+        }
+        if (!sawTitle && !sawRef) {
+            val t = paytmTitleRe.find(line)
+            if (t != null) {
+                val verb = t.groupValues[1].lowercase()
+                isDebit = !verb.startsWith("received") && !verb.startsWith("money received") && !verb.startsWith("refund") && !verb.startsWith("cashback")
+                val rest = t.groupValues[2].trim()
+                name = if (rest.isEmpty() && verb.startsWith("cashback")) "Cashback" else rest
+                sawTitle = true
+                wrapping = !verb.startsWith("cashback") || rest.isNotEmpty()
+                continue
+            }
+        }
+        if (wrapping) {
+            name = "$name $line".trim()
+            continue
+        }
+        if (inNote) continue
+        var lineForAcc = line
+        val sm = paytmSignedAmtRe.find(line)
+        if (sm != null && amount == 0L) {
+            paise(sm.groupValues[2])?.let { p -> amount = if (sm.groupValues[1] == "-") -p else p }
+            lineForAcc = line.substring(0, sm.range.first).trim()
+        } else if (sawTitle && amount == 0L) {
+            val pm = paytmPlainAmtRe.find(line)
+            if (pm != null) {
+                paise(pm.groupValues[1])?.let { p -> amount = if (isDebit) -p else p }
+                lineForAcc = ""
+            }
+        }
+        if ((sawRef || sawTitle) && lineForAcc.isNotEmpty()) {
+            paytmAccRe.find(lineForAcc)?.let { account = it.groupValues[1] }
+        }
+    }
+    flush()
+    return out.distinctBy { it.ref }
+}
+
+private fun parsePhonePeStatement(text: String): List<Entry> {
+    val format = java.text.SimpleDateFormat("MMM d yyyy h:mm a", java.util.Locale.ENGLISH)
+    val out = mutableListOf<Entry>()
+    var date = ""
+    var time = "12:00 pm"
+    var name = ""
+    var amount = 0L
+    var ref = ""
+    var account = ""
+    // लंबा नाम रकम वाली line के नीचे लिखा होता है
+    var wrapping = false
+    fun flush() {
+        if (ref.isNotEmpty() && amount != 0L && name.isNotEmpty()) {
+            val at = runCatching { format.parse("$date ${time.replace("pm", "PM").replace("am", "AM")}")!!.time }.getOrDefault(0L)
+            if (at > 0) out += Entry(ref, name.take(40), amount, at, account)
+        }
+        name = ""; amount = 0; ref = ""; account = ""; wrapping = false
+    }
+    for (raw in text.lines()) {
+        val line = raw.trim()
+        val d = dateLine.find(line)
+        if (d != null) { flush(); date = "${d.groupValues[1].take(3)} ${d.groupValues[2]} ${d.groupValues[3]}"; time = "12:00 pm" }
+        clock.find(line)?.let { time = "${it.groupValues[1]} ${it.groupValues[2].lowercase()}" }
+        if (detailLine.containsMatchIn(line)) wrapping = false
+        else if (wrapping && line.isNotEmpty()) name = "$name $line".trim()
+        val e = entryLine.find(line)
+        if (e != null) {
+            name = e.groupValues[1].replace(dateLine, "").replace(clock, "").replace(prefix, "").trim(' ', ',')
+            val p = paise(e.groupValues[3]) ?: 0
+            amount = if (e.groupValues[2] == "DEBIT") -p else p
+            wrapping = true
+        }
+        utrLine.find(line)?.let { ref = it.groupValues[1] }
+        paidBy.find(line)?.let { account = it.groupValues[1] }
+    }
+    flush()
+    return out.distinctBy { it.ref }
+}
+
+/** statement की वो entries जो app में नहीं हैं (UTR से, या उसी रकम की 10 मिनट के अंदर वाली entry से मिलान) */
+fun notInApp(entries: List<Entry>, txs: List<Tx>): List<Entry> {
+    val refs = txs.map { it.ref }.toSet()
+    val loose = txs.filter { it.ref.isEmpty() }.toMutableList()
+    return entries.filter { e ->
+        if (e.ref in refs) return@filter false
+        val same = loose.firstOrNull { it.amount == e.amount && Math.abs(it.time - e.time) <= 600_000 }
+        if (same != null) loose.remove(same)
+        same == null
+    }
+}
+
+private val alertPatterns = listOf(
+    true to Regex("""(?:paid|sent)\s+(?:Rs\.?|₹|INR)\s*([0-9,.]+)\s+to\s+(.+)""", RegexOption.IGNORE_CASE),
+    true to Regex("""(?:Rs\.?|₹|INR)\s*([0-9,.]+)\s+(?:paid|sent)\s+to\s+(.+)""", RegexOption.IGNORE_CASE),
+    false to Regex("""received\s+(?:Rs\.?|₹|INR)\s*([0-9,.]+)\s+from\s+(.+)""", RegexOption.IGNORE_CASE),
+)
+
+/** payment app की notification -> (रकम paise में, भुगतान ऋणात्मक) और नाम */
+fun parseAppAlert(text: String): Pair<Long, String>? {
+    for ((debit, rx) in alertPatterns) {
+        val m = rx.find(text) ?: continue
+        val amount = paise(m.groupValues[1].trimEnd('.')) ?: continue
+        val name = m.groupValues[2].split(Regex("""\s+(?:successfully|successful|via|using|on|is)\b|[.!|\n]"""))[0].trim()
+        if (amount > 0 && name.length >= 2) return (if (debit) -amount else amount) to name.take(40)
+    }
+    return null
+}
+
+/** एक ही रकम का, 10 मिनट के अंदर, बिना नाम वाला ठीक एक payment हो तभी जोड़ो */
+fun matchAlert(txs: List<Tx>, names: Map<String, String>, amount: Long, time: Long): Tx? =
+    txs.filter { it.amount == amount && it.party.isNotEmpty() && Math.abs(it.time - time) <= 600_000 && findName(names, it.party) == null }.singleOrNull()
+
+/* ---------- दुकान के नाम से category. ऊपर वाला पहले जीतता है ---------- */
+private val shopWords = listOf(
+    "Petrol" to "petrol\\w*|petroleum|petro point|fuel\\w*|filling station|service station|hpcl|bpcl|indian ?oil|iocl",
+    "Sehat" to "medical\\w*|medicos?|medicine\\w*|pharma\\w*|chemist\\w*|hospital|clinic|diagnostic\\w*|dental|doctor|dr|health ?care|path ?lab\\w*|optical\\w*",
+    "Recharge" to "recharge\\w*|airtel|jio|vodafone|vi prepaid|bsnl|broadband",
+    "Bill" to "electricity|vidyut|jvvnl|discom|gas agency|indane|water supply|insurance",
+    "Study" to "stationer\\w*|stationar\\w*|book\\w*|photo ?stat|xerox|print\\w*|college|university|school|academy|coaching|classes|institute|library|made ?easy\\w*",
+    "Travel" to "irctc|railway\\w*|metro|uber|ola|rapido|auto|cab|taxi|travels?|roadways|rsrtc|bus|parking|toll|fastag",
+    "Fun" to "cinema\\w*|cinepolis|pvr|inox|movie\\w*|bookmyshow|gaming|game zone|netflix|spotify|hotstar",
+    "Chai" to "chai\\w*|chay|tea|tea ?stall|coffee|juice\\w*|lassi|shake\\w*",
+    "Canteen" to "canteen|mess|tiffin",
+    "Nashta" to "puchka|pani ?puri|golgapp?a|nashta|poha|samosa|kachori\\w*|chaat|chat bhandar|bhature|paratha\\w*|momos?|sandwich\\w*",
+    "Food" to "restaurant\\w*|resturant|\\w*cafe|treat house|bekary|bekery|bite|pav bhaji|burger|bargar|mawa|hotel|dhaba|bhojanalay\\w*|food\\w*|kitchen|cafe|caf\\u00e9|pizza\\w*|burger\\w*|biryani|sweets?|misthan|mishthan|bakery|bakers?|dairy|ice ?cream|kulfi|zomato|swiggy|dominos|chinese|rasoi|bhoj",
+    "Sabzi" to "sabz?i\\w*|sabji|vegetable\\w*|fruit\\w*",
+    "Shopping" to "garment\\w*|cloth\\w*|fashion\\w*|collection\\w*|textile\\w*|boutique|shoe\\w*|footwear|amazon|flipkart|meesho|myntra|electronics?|mobile\\w*|jewell?er\\w*|cosmetic\\w*|gift\\w*|hardware|furniture|emporium|salo+n|saloon|parlou?r",
+    "Grocery" to "kirana|kiryana|grocer\\w*|general store|departmental|super ?market|super ?marts?|mart|provision\\w*|traders?|trading|milk|store|stores|bhandar|blinkit|zepto|bigbasket|dmart",
+).map { it.first to Regex("\\b(?:${it.second})\\b", RegexOption.IGNORE_CASE) }
+
+/** "Sharma Kirana Store" -> Grocery. पहचान न हो तो "" (अंदाज़ा नहीं लगाते) */
+fun nameCategory(name: String): String {
+    // UPI id में शब्द . _ - से जुड़े होते हैं
+    val words = name.substringBefore('@').replace(Regex("[._\\-]+"), " ")
+    return shopWords.firstOrNull { it.second.containsMatchIn(words) }?.first.orEmpty()
+}
+
+/* ---------- गोलियों को पास-पास, बीच में जमाना ---------- */
+data class Circle(val x: Float, val y: Float, val r: Float)
+
+/** बड़ी से छोटी radius दो; हर गोली पहले वाली दो गोलियों को छूती हुई, बीच के सबसे पास बैठती है */
+fun packCircles(radii: List<Float>, gap: Float): List<Circle> {
+    val placed = mutableListOf<Circle>()
+    fun free(x: Float, y: Float, r: Float) = placed.none { kotlin.math.hypot(x - it.x, y - it.y) < r + it.r + gap - 0.01f }
+    for (r in radii) {
+        if (placed.isEmpty()) { placed += Circle(0f, 0f, r); continue }
+        if (placed.size == 1) { placed += Circle(placed[0].r + r + gap, 0f, r); continue }
+        val spots = mutableListOf<Circle>()
+        for (i in placed.indices) for (j in i + 1 until placed.size) {
+            val a = placed[i]
+            val b = placed[j]
+            val ra = a.r + r + gap
+            val rb = b.r + r + gap
+            val d = kotlin.math.hypot(b.x - a.x, b.y - a.y)
+            if (d > ra + rb || d == 0f) continue
+            val along = (ra * ra - rb * rb + d * d) / (2 * d)
+            val off = kotlin.math.sqrt((ra * ra - along * along).coerceAtLeast(0f))
+            val mx = a.x + along * (b.x - a.x) / d
+            val my = a.y + along * (b.y - a.y) / d
+            for (side in listOf(1f, -1f)) {
+                val x = mx + side * off * (b.y - a.y) / d
+                val y = my - side * off * (b.x - a.x) / d
+                if (free(x, y, r)) spots += Circle(x, y, r)
+            }
+        }
+        // चौड़ा गुच्छा बने, लंबा नहीं
+        val cx = placed.sumOf { (it.x * it.r * it.r).toDouble() } / placed.sumOf { (it.r * it.r).toDouble() }
+        placed += spots.minByOrNull { (it.x - cx) * (it.x - cx) + 2.2 * it.y * it.y }
+            ?: Circle(placed.maxOf { it.x + it.r } + r + gap, 0f, r)
+    }
+    return placed
+}
+
+/* ---------- बचत: limit, महीने का अंदाज़ा, हफ़्ते की report ---------- */
+
+/** limit की अवधि. सब calendar के हिसाब से: हफ़्ता सोमवार से, 15 दिन = 1–15 और 16–आख़िर */
+val periods = linkedMapOf("1W" to "1 week", "15D" to "15 days", "1M" to "1 month", "2M" to "2 months", "3M" to "3 months", "6M" to "6 months", "1Y" to "1 year")
+
+data class Limit(val amount: Long, val period: String = "1M")
+
+/** "Chai=400:1W;Food=3000" */
+fun parseLimits(s: String): Map<String, Limit> = s.split(';').mapNotNull {
+    val value = it.substringAfter('=', "")
+    val rupees = value.substringBefore(':').toLongOrNull()
+    if (rupees == null || rupees <= 0) null
+    else it.substringBefore('=') to Limit(rupees * 100, value.substringAfter(':', "1M").takeIf { p -> p in periods } ?: "1M")
+}.toMap()
+
+fun writeLimits(m: Map<String, Limit>) = m.entries.joinToString(";") { "${it.key}=${it.value.amount / 100}:${it.value.period}" }
+
+fun periodStart(period: String, now: Long): Long {
+    val c = java.util.Calendar.getInstance()
+    c.timeInMillis = now
+    c.set(java.util.Calendar.HOUR_OF_DAY, 0); c.set(java.util.Calendar.MINUTE, 0); c.set(java.util.Calendar.SECOND, 0); c.set(java.util.Calendar.MILLISECOND, 0)
+    if (period == "1W") {
+        c.add(java.util.Calendar.DATE, -((c.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7))
+        return c.timeInMillis
+    }
+    if (period == "15D") {
+        c.set(java.util.Calendar.DAY_OF_MONTH, if (c.get(java.util.Calendar.DAY_OF_MONTH) > 15) 16 else 1)
+        return c.timeInMillis
+    }
+    val months = when (period) { "2M" -> 2; "3M" -> 3; "6M" -> 6; "1Y" -> 12; else -> 1 }
+    c.set(java.util.Calendar.DAY_OF_MONTH, 1)
+    c.set(java.util.Calendar.MONTH, c.get(java.util.Calendar.MONTH) / months * months)
+    return c.timeInMillis
+}
+
+val groups = linkedMapOf(
+    "Food & drinks" to listOf("Food", "Nashta", "Chai", "Canteen", "Sabzi", "Grocery"),
+    "Living" to listOf("Bill", "Recharge", "Sehat", "Study", "Family"),
+    "Travel" to listOf("Travel", "Petrol"),
+    "Fun & shopping" to listOf("Shopping", "Fun", "Friends"),
+)
+fun groupOf(category: String) = groups.entries.firstOrNull { category in it.value }?.key ?: "Other"
+
+/** category -> खर्च, [from, to) के बीच. Loan खर्च नहीं है। */
+fun categorySpend(txs: List<Tx>, from: Long, to: Long): Map<String, Long> =
+    txs.filter { it.time >= from && it.time < to && it.amount < 0 && it.category != "Loan" && !it.skip }
+        .groupBy { it.category.ifEmpty { "Other" } }.mapValues { e -> -e.value.sumOf { it.amount } }
+
+/** महीने के 1–7, 8–14, 15–21, 22–28, 29– वाले हफ़्ते */
+fun monthWeeks(txs: List<Tx>, from: Long, to: Long): List<Long> {
+    val out = mutableListOf<Long>()
+    var a = from
+    while (a < to) {
+        val b = minOf(to, java.util.Calendar.getInstance().apply { timeInMillis = a; add(java.util.Calendar.DATE, 7) }.timeInMillis)
+        out += spent(txs.filter { it.time >= a && it.time < b })
+        a = b
+    }
+    return out
+}
+
+data class PlanLine(val category: String, val usual: Long, val plan: Long)
+
+/**
+ * आम महीने के खर्च से budget का प्लान: ज़रूरी चीज़ें जैसी हैं वैसी, बाकी budget के हिसाब से घटें या बढ़ें
+ * (ज़्यादा से ज़्यादा 70% कटौती और 25% बढ़त).
+ */
+fun makePlan(usual: Map<String, Long>, budget: Long): List<PlanLine> {
+    val lines = usual.filter { it.value > 0 }.entries.sortedByDescending { it.value }
+    val fixed = lines.filter { it.key in needs }.sumOf { it.value }
+    val wants = lines.filter { it.key !in needs }.sumOf { it.value }
+    val factor = if (budget <= 0) 0.9 else if (wants == 0L) 1.0 else ((budget - fixed).toDouble() / wants).coerceIn(0.3, 1.25)
+    return lines.map { PlanLine(it.key, it.value, if (it.key in needs) it.value else (it.value * factor).toLong() / 1000 * 1000) }
+}
+
+fun spentIn(txs: List<Tx>, category: String, from: Long): Long =
+    -txs.filter { it.time >= from && it.amount < 0 && it.category == category && !it.skip }.sumOf { it.amount }
+
+/** projected = इसी रफ़्तार से महीने का कुल; perDay = budget में रहने के लिए आज से रोज़ कितना (budget न हो तो null) */
+data class Forecast(val projected: Long, val perDay: Long?, val daysLeft: Int)
+
+fun forecast(spentSoFar: Long, budget: Long, day: Int, days: Int): Forecast {
+    val left = days - day + 1
+    return Forecast(spentSoFar * days / day, if (budget > 0) (budget - spentSoFar).coerceAtLeast(0) / left else null, left)
+}
+
+/** इन पर कटौती की सलाह नहीं देते */
+private val needs = setOf("Bill", "Sehat", "Family", "Other", "Loan", "Refund", "Income", "Study")
+
+data class Weekly(val now: Long, val before: Long, val rose: String?, val roseBy: Long, val cut: String?, val cutSaves: Long)
+
+/** पिछले 7 दिन बनाम उससे पहले के 7 दिन. cut = सबसे बड़ा "चाहत" वाला खर्च, आधा करने पर महीने की बचत */
+fun weekly(txs: List<Tx>, at: Long): Weekly {
+    val week = 7 * 86_400_000L
+    val current = txs.filter { it.time > at - week && it.time <= at }
+    val previous = txs.filter { it.time > at - 2 * week && it.time <= at - week }
+    fun by(l: List<Tx>) = l.filter { it.amount < 0 && !it.skip && it.category.isNotEmpty() && it.category !in needs }.groupBy { it.category }.mapValues { e -> -e.value.sumOf { it.amount } }
+    val a = by(current)
+    val b = by(previous)
+    val rose = a.map { it.key to it.value - (b[it.key] ?: 0) }.filter { it.second > 0 }.maxByOrNull { it.second }
+    val cut = a.maxByOrNull { it.value }
+    return Weekly(spent(current), spent(previous), rose?.first, rose?.second ?: 0, cut?.key, (cut?.value ?: 0) * 30 / 7 / 2)
+}
+
+/** अगला रविवार hour:00 */
+fun nextSunday(now: Long, hour: Int): Long {
+    var t = nextAt(now, hour, 0)
+    val c = java.util.Calendar.getInstance()
+    while (true) {
+        c.timeInMillis = t
+        if (c.get(java.util.Calendar.DAY_OF_WEEK) == java.util.Calendar.SUNDAY) return t
+        t = nextAt(t, hour, 0)
+    }
+}
+
+/* ---------- किसी payment के बाद पैसा कहाँ गया ---------- */
+data class Step(val tx: Tx, val left: Long)
+
+/** उसी account के बाद वाले लेन-देन, पुराने से नए. left = उस रकम में से कितना बचा (खर्च घटाकर, 0 से नीचे नहीं) */
+fun trail(txs: List<Tx>, start: Tx): List<Step> {
+    var left = Math.abs(start.amount)
+    return txs.filter { it.account == start.account && (it.time > start.time || (it.time == start.time && it.id > start.id)) }
+        .sortedWith(compareBy<Tx>({ it.time }, { it.id }))
+        .map { if (it.amount < 0) left = (left + it.amount).coerceAtLeast(0); Step(it, left) }
+}
+
+data class CatSlice(val category: String, val amount: Long, val count: Int)
+data class TrailStep(val tx: Tx, val excluded: Boolean, val runningNet: Long, val runningLeft: Long)
+data class TrailSummary(
+    val added: Long, val addedCount: Int,
+    val deducted: Long, val deductedCount: Int,
+    val net: Long, val poolLeft: Long,
+    val categories: List<CatSlice>,
+    val steps: List<TrailStep>
+)
+
+fun sameAccount(a: String, b: String): Boolean =
+    a == b || (a.isNotEmpty() && b.isNotEmpty() && ((a.length < 4 && b.endsWith(a)) || (b.length < 4 && a.endsWith(b))))
+
+/** चुने transaction से ठीक पहले उस account में कितना balance था (bank SMS के balance से हिसाब) */
+fun previousBalance(txs: List<Tx>, start: Tx): Long? {
+    if (start.balance != null) return (start.balance - start.amount).coerceAtLeast(0L)
+    val ordered = txs.filter { sameAccount(it.account, start.account) }.sortedWith(inOrder)
+    val idx = ordered.indexOfFirst { it.id == start.id && it.time == start.time }
+    if (idx < 0) return null
+    val beforeAnchor = ordered.take(idx).lastOrNull { it.balance != null }
+    if (beforeAnchor != null) {
+        val anchorIdx = ordered.indexOf(beforeAnchor)
+        val delta = ordered.subList(anchorIdx + 1, idx).sumOf { it.amount }
+        return (beforeAnchor.balance!! + delta).coerceAtLeast(0L)
+    }
+    val afterAnchor = ordered.drop(idx + 1).firstOrNull { it.balance != null } ?: return null
+    val afterIdx = ordered.indexOf(afterAnchor)
+    val delta = ordered.subList(idx, afterIdx + 1).sumOf { it.amount }
+    return (afterAnchor.balance!! - delta).coerceAtLeast(0L)
+}
+
+fun trailCategory(tx: Tx): String = tx.category.ifEmpty { nameCategory(tx.party).ifEmpty { "Other" } }
+
+fun summarizeTrail(start: Tx, after: List<Tx>, excluded: Set<Long>, openingBalance: Long = 0L): TrailSummary {
+    var added = 0L
+    var addedCount = 0
+    var deducted = 0L
+    var deductedCount = 0
+    val catTotals = linkedMapOf<String, Pair<Long, Int>>()
+    val out = ArrayList<TrailStep>(after.size)
+    val base = when {
+        start.amount > 0 -> openingBalance + start.amount
+        openingBalance > 0 -> (openingBalance + start.amount).coerceAtLeast(0L)
+        else -> 0L
+    }
+    val trackLeft = start.amount > 0 || openingBalance > 0
+    for (tx in after.sortedWith(inOrder)) {
+        val isEx = tx.id in excluded
+        if (!isEx) {
+            if (tx.amount > 0) {
+                added += tx.amount
+                addedCount++
+            } else if (tx.amount < 0) {
+                val spend = -tx.amount
+                deducted += spend
+                deductedCount++
+                val cat = trailCategory(tx)
+                val prev = catTotals[cat]
+                catTotals[cat] = ((prev?.first ?: 0L) + spend) to ((prev?.second ?: 0) + 1)
+            }
+        }
+        val net = added - deducted
+        val left = if (trackLeft) (base + net).coerceAtLeast(0L) else 0L
+        out += TrailStep(tx, isEx, net, left)
+    }
+    val cats = catTotals.entries.map { CatSlice(it.key, it.value.first, it.value.second) }.sortedByDescending { it.amount }
+    val finalNet = added - deducted
+    val finalLeft = if (trackLeft) (base + finalNet).coerceAtLeast(0L) else 0L
+    return TrailSummary(added, addedCount, deducted, deductedCount, finalNet, finalLeft, cats, out)
+}
+
+data class TrailGap(
+    val fromTime: Long, val toTime: Long,
+    val prevBal: Long, val recordedDelta: Long,
+    val expectedBal: Long, val actualBal: Long, val missing: Long
+)
+
+/** start के बाद हर SMS balance के बीच कहाँ कितने रुपये का हिसाब गायब है, कब से कब के बीच */
+fun findTrailGaps(txs: List<Tx>, start: Tx): List<TrailGap> {
+    val ordered = txs.filter { sameAccount(it.account, start.account) }.sortedWith(inOrder)
+    val startIdx = ordered.indexOfFirst { it.id == start.id && it.time == start.time }
+    if (startIdx < 0) return emptyList()
+    val anchor = ordered.take(startIdx + 1).lastOrNull { it.balance != null }
+    var lastBal = anchor?.balance
+    var lastTime = anchor?.time ?: start.time
+    var since = 0L
+    val begin = if (anchor != null) ordered.indexOf(anchor) + 1 else startIdx
+    val out = mutableListOf<TrailGap>()
+    for (i in begin until ordered.size) {
+        val t = ordered[i]
+        since += t.amount
+        val b = t.balance ?: continue
+        val prev = lastBal
+        if (prev != null && prev + since != b && (t.time > start.time || (t.time == start.time && t.id > start.id))) {
+            out += TrailGap(lastTime, t.time, prev, since, prev + since, b, prev + since - b)
+        }
+        lastBal = b
+        lastTime = t.time
+        since = 0L
+    }
+    return out
+}
+
+fun latestAccountBalance(txs: List<Tx>, start: Tx): Pair<Long, Long>? =
+    txs.filter { sameAccount(it.account, start.account) && it.balance != null && (it.time >= start.time) }
+        .maxWithOrNull(inOrder)?.let { it.balance!! to it.time }
