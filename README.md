@@ -1,4 +1,4 @@
-# Sambhav Kharcha
+# Gullak
 
 An expense tracker for Android that reads bank SMS on the phone.
 

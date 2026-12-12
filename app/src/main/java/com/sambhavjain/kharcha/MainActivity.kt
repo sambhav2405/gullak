@@ -170,7 +170,7 @@ class MainActivity : FragmentActivity() {
             }
         })
         asking = true
-        prompt.authenticate(BiometricPrompt.PromptInfo.Builder().setTitle("Unlock Kharcha").setAllowedAuthenticators(BIOMETRIC_WEAK or DEVICE_CREDENTIAL).build())
+        prompt.authenticate(BiometricPrompt.PromptInfo.Builder().setTitle("Unlock Gullak").setAllowedAuthenticators(BIOMETRIC_WEAK or DEVICE_CREDENTIAL).build())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -209,7 +209,7 @@ class MainActivity : FragmentActivity() {
             Box(Modifier.fillMaxSize().background(theme.bg).safeDrawingPadding()) {
                 if (!unlocked) {
                     Column(Modifier.align(Alignment.Center).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        T("Kharcha", 30, color = theme.onBg, bold = true)
+                        T("Gullak", 30, color = theme.onBg, bold = true)
                         Cta("Unlock", modifier = Modifier.padding(top = 20.dp).width(200.dp)) { unlock() }
                     }
                 } else saveable.SaveableStateProvider("main") {

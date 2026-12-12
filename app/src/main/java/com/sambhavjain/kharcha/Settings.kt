@@ -133,7 +133,7 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 T("Learn names from UPI app notifications", 15, bold = true)
-                T("Android lets Kharcha see all notifications. It only reads PhonePe, GPay, Paytm and BHIM, and only keeps the name.", 12, color = t.dim)
+                T("Android lets Gullak see all notifications. It only reads PhonePe, GPay, Paytm and BHIM, and only keeps the name.", 12, color = t.dim)
             }
             T(if (listening) "On" else "Off", 14, color = t.accent, bold = true)
         }

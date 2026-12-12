@@ -147,7 +147,7 @@ fun Home(app: App) {
     fun show(p: Long) = if (app.hidden) "₹ ••••" else money(p)
 
     Row(Modifier.padding(top = 4.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) { T("Hi,", 14, color = t.onBg.copy(0.75f)); T("Sambhav", 22, color = t.onBg, bold = true) }
+        Column(Modifier.weight(1f)) { T("Hi,", 14, color = t.onBg.copy(0.75f)); T("there", 22, color = t.onBg, bold = true) }
         IconPuff("eye", if (app.hidden) "Show amounts" else "Hide amounts", app.toggleHidden)
         Spacer(Modifier.width(8.dp))
         IconPuff("find", "Search") { app.go("list") }

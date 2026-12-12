@@ -33,7 +33,7 @@ object Alerts {
 
     private fun base(c: Context) = Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_note).setColor(0xFFFF7D68.toInt())
         .setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE)
-        .setPublicVersion(Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_note).setContentTitle("Kharcha").setContentText("New update").build())
+        .setPublicVersion(Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_note).setContentTitle("Gullak").setContentText("New update").build())
 
     private fun allowed(c: Context) = Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 

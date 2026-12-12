@@ -66,7 +66,7 @@ fun ReportPopup(r: Store.Report, add: (List<Entry>) -> Unit, close: () -> Unit) 
         Puff(Modifier.fillMaxWidth(), color = t.card, padding = PaddingValues(20.dp)) {
             Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
                 T("Statement checked", 20, bold = true)
-                T("${r.total} payments in the file\n${r.matched} already in Kharcha\n${r.named} UPI IDs got a name\n${r.sorted} payments sorted into categories", 14, Modifier.padding(top = 8.dp), color = t.dim)
+                T("${r.total} payments in the file\n${r.matched} already in Gullak\n${r.named} UPI IDs got a name\n${r.sorted} payments sorted into categories", 14, Modifier.padding(top = 8.dp), color = t.dim)
                 if (r.missed.isEmpty()) T("Nothing is missing since your first bank SMS.", 15, Modifier.padding(top = 12.dp), bold = true)
                 else {
                     T("${r.missed.size} missing since your first bank SMS (${sum(r.missed)})", 15, Modifier.padding(top = 12.dp), bold = true)
