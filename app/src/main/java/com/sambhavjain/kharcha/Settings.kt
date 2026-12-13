@@ -105,7 +105,9 @@ class SettingsActions(
     val checkUpdate: () -> Unit = {}, val backup: () -> Unit = {}, val restore: () -> Unit = {},
     val trackFrom: Long = 0L, val setTrackFrom: (Long) -> Unit = {}, val guessOld: () -> Unit = {},
     val payGuardOn: Boolean = false, val setPayGuard: (Boolean) -> Unit = {}, val payGuardAccess: () -> Unit = {}, val testPayGuard: () -> Unit = {},
-    val isGuardEnabled: Boolean = false
+    val isGuardEnabled: Boolean = false,
+    val smsFloor: Long = 0L, val deleteBefore: (Long) -> Unit = {}, val retentionDays: Int = 0, val setRetentionDays: (Int) -> Unit = {},
+    val restoreYearSms: () -> Unit = {}, val openTour: () -> Unit = {}
 )
 
 @Composable
@@ -124,8 +126,19 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
         }
         return
     }
+    Heading("Feature guide")
+    Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp), color = t.mint, onClick = act.openTour) {
+        val ink = onColor(t.mint)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                T("Watch animated feature guide", 15, color = ink, bold = true)
+                T("Kaun sa feature kis kaam aata hai — step by step dekhein", 12, color = ink.copy(0.8f))
+            }
+            T("Play ▶", 14, color = ink, bold = true)
+        }
+    }
     Heading("Bank SMS")
-    Cta("Scan all SMS again", t.butter, Modifier.fillMaxWidth(), act.rescan)
+    Cta("Scan SMS (keeps deleted hidden)", t.butter, Modifier.fillMaxWidth(), act.rescan)
     if (!permitted) Cta("Allow SMS access", t.mint, Modifier.fillMaxWidth().padding(top = 10.dp), act.grant)
     Heading("Shop names")
     Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
@@ -183,6 +196,65 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
             }
             if (act.trackFrom > 0L) Cta("Show all history in budget again", t.card, Modifier.fillMaxWidth().padding(top = 8.dp)) { act.setTrackFrom(0L) }
             Cta("Auto-guess old unnamed payments", t.card, Modifier.fillMaxWidth().padding(top = 8.dp), act.guessOld)
+        }
+    }
+    var pendingDeleteCutoff by remember { mutableStateOf<Long?>(null) }
+    var confirmYearRestore by remember { mutableStateOf(false) }
+    Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+        Column {
+            T("Delete old history (won't come back on sync)", 15, bold = true)
+            T(
+                if (act.smsFloor > 0L) "Locked before ${fmt("d MMM yyyy", act.smsFloor)} — normal sync keeps it deleted."
+                else "Jaise 1 Dec se pehle ka data hataana ho: delete karne par normal sync mein wapas nahi aayega.",
+                12, Modifier.padding(top = 3.dp, bottom = 10.dp), color = t.dim
+            )
+            val now = System.currentTimeMillis()
+            val mStart = monthStart(now)
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                Cta("Before ${fmt("d MMM", mStart)}", t.butter, Modifier.weight(1f)) { pendingDeleteCutoff = mStart }
+                Cta("Older 30d", t.card, Modifier.weight(1f)) { pendingDeleteCutoff = now - 30L * 86_400_000L }
+                Cta("Pick date", t.card, Modifier.weight(1f)) {
+                    val c = java.util.Calendar.getInstance()
+                    android.app.DatePickerDialog(context, { _, y, m, d ->
+                        pendingDeleteCutoff = java.util.Calendar.getInstance().apply { set(y, m, d, 0, 0, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis
+                    }, c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH), c.get(java.util.Calendar.DAY_OF_MONTH)).show()
+                }
+            }
+            T("Auto-delete older than:", 12, Modifier.padding(top = 10.dp), bold = true)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp), Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "Keep all", 30 to "30 days", 90 to "90 days", 180 to "180 days").forEach { (d, label) ->
+                    Chip(label, act.retentionDays == d) { act.setRetentionDays(d) }
+                }
+            }
+            Cta("Bring back last 1-year SMS", t.mint, Modifier.fillMaxWidth().padding(top = 10.dp)) { confirmYearRestore = true }
+        }
+    }
+    pendingDeleteCutoff?.let { cut ->
+        androidx.compose.ui.window.Dialog({ pendingDeleteCutoff = null }) {
+            Puff(Modifier.fillMaxWidth(), color = t.card, padding = PaddingValues(20.dp)) {
+                Column {
+                    T("Delete history before ${fmt("d MMM yyyy", cut)}?", 17, bold = true)
+                    T("Is date se purane saare transactions delete ho jayenge aur regular SMS sync mein wapas nahi aayenge.", 13, Modifier.padding(vertical = 8.dp), color = t.dim)
+                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                        Cta("Cancel", t.card, Modifier.weight(1f)) { pendingDeleteCutoff = null }
+                        Cta("Delete", t.hero, Modifier.weight(1f)) { act.deleteBefore(cut); pendingDeleteCutoff = null }
+                    }
+                }
+            }
+        }
+    }
+    if (confirmYearRestore) {
+        androidx.compose.ui.window.Dialog({ confirmYearRestore = false }) {
+            Puff(Modifier.fillMaxWidth(), color = t.card, padding = PaddingValues(20.dp)) {
+                Column {
+                    T("Bring back 1-year SMS?", 17, bold = true)
+                    T("Aapke phone ke SMS inbox se pichle 1 saal ke bank SMS wapas import kiye jayenge.", 13, Modifier.padding(vertical = 8.dp), color = t.dim)
+                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                        Cta("Cancel", t.card, Modifier.weight(1f)) { confirmYearRestore = false }
+                        Cta("Bring back", t.mint, Modifier.weight(1f)) { confirmYearRestore = false; act.restoreYearSms() }
+                    }
+                }
+            }
         }
     }
     Heading("Monthly budget")

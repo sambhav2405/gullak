@@ -348,15 +348,67 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
 
     data class Scan(val bank: Int, val added: List<Tx>, val latest: Long)
 
+    /** तय तारीख से पहले की पुरानी history हटाओ और `gone` + `smsFloor` में बंद करो ताकि normal sync से वापस न आए */
+    @Synchronized fun deleteBefore(cutoffMillis: Long): Int {
+        val rows = readableDatabase.rawQuery("SELECT COUNT(*) FROM tx WHERE time < ?", arrayOf("$cutoffMillis")).use {
+            if (it.moveToFirst()) it.getInt(0) else 0
+        }
+        writableDatabase.execSQL("INSERT OR IGNORE INTO gone SELECT dedup FROM tx WHERE time < ? AND dedup IS NOT NULL", arrayOf(cutoffMillis))
+        writableDatabase.delete("tx", "time < ?", arrayOf("$cutoffMillis"))
+        val prevFloor = prefs.getLong("smsFloor", 0L)
+        if (cutoffMillis > prevFloor) prefs.edit().putLong("smsFloor", cutoffMillis).apply()
+        if (rows > 0) changed()
+        return rows
+    }
+
+    /** तय महीनों/दिनों के बाद अपने-आप पुरानी history साफ़ करो */
+    fun applyRetention(now: Long = System.currentTimeMillis()): Int {
+        val days = prefs.getInt("retentionDays", 0)
+        if (days <= 0) return 0
+        return deleteBefore(now - days * 86_400_000L)
+    }
+
     /**
-     * Inbox पढ़ो. पहली बार या full=true पर पूरा, वरना पिछले 7 दिन (कोई SMS छूटा हो तो पकड़ में आए).
-     * पहले से जुड़े SMS दोबारा नहीं जुड़ते।
+     * Inbox पढ़ो. पहली बार या full=true पर पूरा (smsFloor के बाद), वरना पिछले 7 दिन.
+     * पहले से delete किया गया या smsFloor से पुराना data normal sync में वापस नहीं आता।
      */
     @Synchronized fun sync(c: Context, full: Boolean = false): Scan {
-        val prefs = c.getSharedPreferences("p", 0)
-        val last = prefs.getLong("synced", 0)
+        applyRetention()
+        val p = c.getSharedPreferences("p", 0)
+        val last = p.getLong("synced", 0)
+        val floor = p.getLong("smsFloor", 0L)
         val now = System.currentTimeMillis()
-        val since = if (full || last == 0L) 0L else minOf(last, now - 7 * 86_400_000L)
+        val rawSince = if (full || last == 0L) 0L else minOf(last, now - 7 * 86_400_000L)
+        val since = maxOf(rawSince, floor)
+        return scanSmsSince(c, since, now, last == 0L)
+    }
+
+    /** यूज़र खुद चाहे तो पिछले 1 साल (या पूरा) SMS इनबॉक्स फिर से मँगवा सकता है */
+    @Synchronized fun restoreSmsRange(c: Context, sinceTime: Long): Scan {
+        val now = System.currentTimeMillis()
+        prefs.edit().putLong("smsFloor", sinceTime).apply()
+        // केवल इनबॉक्स में इस अवधि में मिलने वाले bank SMS के dedup keys को 'gone' से हटाओ
+        quiet = true
+        try {
+            c.contentResolver.query(Uri.parse("content://sms/inbox"), arrayOf("address", "body", "date"), "date>=?", arrayOf("$sinceTime"), "date ASC")?.use { q ->
+                while (q.moveToNext()) {
+                    val from = q.getString(0) ?: continue
+                    val body = q.getString(1) ?: continue
+                    val parsed = parseSms(from, body) ?: continue
+                    val fullAcc = if (parsed.account.isNotEmpty()) parsed
+                    else {
+                        val single = query("WHERE source='sms' AND length(account)>=4").map { it.account }.distinct().singleOrNull().orEmpty()
+                        parsed.copy(account = single)
+                    }
+                    writableDatabase.delete("gone", "dedup=?", arrayOf(dedupKey(fullAcc, body)))
+                    writableDatabase.delete("gone", "dedup=?", arrayOf(dedupKey(parsed, body)))
+                }
+            }
+        } finally { quiet = false }
+        return scanSmsSince(c, sinceTime, now, false)
+    }
+
+    private fun scanSmsSince(c: Context, since: Long, now: Long, firstRun: Boolean): Scan {
         var bank = 0
         var latest = 0L
         val found = mutableListOf<Tx>()
@@ -378,7 +430,7 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
         } ?: return Scan(0, emptyList(), 0)
         } finally { quiet = false; if (found.isNotEmpty()) changed() }
         prefs.edit().putLong("synced", now).apply()
-        return Scan(bank, if (last == 0L) emptyList() else found, latest)
+        return Scan(bank, if (firstRun) emptyList() else found, latest)
     }
 
     fun csv(): String {
@@ -440,6 +492,8 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
             put("saveDays", prefs.getInt("saveDays", 0))
             put("savePool", prefs.getLong("savePool", 0L))
             put("payGuard", prefs.getBoolean("payGuard", true))
+            put("smsFloor", prefs.getLong("smsFloor", 0L))
+            put("retentionDays", prefs.getInt("retentionDays", 0))
         }
         return root.put("tx", txArr).put("rule", ruleArr).put("cat", catArr).put("payee", payeeArr).put("gone", goneArr).put("prefs", prefObj).toString()
     }
@@ -538,6 +592,8 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
                     if (p.has("saveDays")) putInt("saveDays", p.optInt("saveDays", 0))
                     if (p.has("savePool")) putLong("savePool", p.optLong("savePool", 0L))
                     if (p.has("payGuard")) putBoolean("payGuard", p.optBoolean("payGuard", true))
+                    if (p.has("smsFloor")) putLong("smsFloor", p.optLong("smsFloor", 0L))
+                    if (p.has("retentionDays")) putInt("retentionDays", p.optInt("retentionDays", 0))
                 }.apply()
             }
             db.setTransactionSuccessful()

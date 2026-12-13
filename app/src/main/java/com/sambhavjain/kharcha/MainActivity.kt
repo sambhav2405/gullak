@@ -30,6 +30,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.view.WindowCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.Dispatchers
@@ -173,6 +174,21 @@ class MainActivity : FragmentActivity() {
         }.start()
     }
 
+    private fun rescanYear() {
+        if (!permitted) return askPermissions()
+        if (scanning) return
+        scanning = true
+        scanResult = null
+        Thread {
+            val from = System.currentTimeMillis()
+            val since = from - 365L * 86_400_000L
+            val r = runCatching { Store.get(this).restoreSmsRange(this, since) }.getOrDefault(Store.Scan(0, emptyList(), 0))
+            Thread.sleep((900 - (System.currentTimeMillis() - from)).coerceAtLeast(0))
+            Alerts.scanned(this, r)
+            runOnUiThread { scanResult = r }
+        }.start()
+    }
+
     private fun sendTest() {
         val now = System.currentTimeMillis()
         if (now - lastTest < 3000) return
@@ -276,6 +292,9 @@ class MainActivity : FragmentActivity() {
         var saveDays by remember { mutableIntStateOf(prefs.getInt("saveDays", 0)) }
         var savePool by remember { mutableLongStateOf(prefs.getLong("savePool", 0L)) }
         var payGuardOn by remember { mutableStateOf(prefs.getBoolean("payGuard", true)) }
+        var smsFloor by remember { mutableLongStateOf(prefs.getLong("smsFloor", 0L)) }
+        var retentionDays by remember { mutableIntStateOf(prefs.getInt("retentionDays", 0)) }
+        var showTour by rememberSaveable { mutableStateOf(!prefs.getBoolean("tourDone", false)) }
         var hidden by remember { mutableStateOf(prefs.getBoolean("hidden", false)) }
         var alerts by remember { mutableStateOf(Alerts.alertLevels(this)) }
         var reminder by remember { mutableStateOf(prefs.getBoolean("reminder", true)) }
@@ -334,7 +353,19 @@ class MainActivity : FragmentActivity() {
             guessOld = { guessUnnamed() }
         )
 
-        BackHandler(tab != "home") { if (tab == "trail") tab = "list" else if (tab == "udhaar" || tab == "recurring") tab = "stats" else { find = ""; tab = "home" } }
+        BackHandler(tab != "home" || showTour) {
+            if (showTour) {
+                prefs.edit().putBoolean("tourDone", true).apply()
+                showTour = false
+            } else if (tab == "trail") tab = "list" else if (tab == "udhaar" || tab == "recurring") tab = "stats" else { find = ""; tab = "home" }
+        }
+        if (showTour) {
+            FeatureTour {
+                prefs.edit().putBoolean("tourDone", true).apply()
+                showTour = false
+            }
+            return
+        }
         Box(Modifier.fillMaxSize()) {
             key(tab) {
                 val m = Modifier.fillMaxSize().padding(horizontal = 16.dp)
@@ -376,7 +407,33 @@ class MainActivity : FragmentActivity() {
                             setPayGuard = { payGuardOn = it; prefs.edit().putBoolean("payGuard", it).apply() },
                             payGuardAccess = { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                             testPayGuard = { Thread { Alerts.payGuard(this@MainActivity) }.start(); Toast.makeText(this@MainActivity, "Pay alert sent", Toast.LENGTH_SHORT).show() },
-                            isGuardEnabled = guardEnabled()))
+                            isGuardEnabled = guardEnabled(),
+                            smsFloor = smsFloor,
+                            deleteBefore = { cut ->
+                                Thread {
+                                    val count = store.deleteBefore(cut)
+                                    val newFloor = prefs.getLong("smsFloor", 0L)
+                                    runOnUiThread {
+                                        smsFloor = newFloor
+                                        Toast.makeText(this@MainActivity, "Deleted $count old payments (won't re-sync)", Toast.LENGTH_LONG).show()
+                                    }
+                                }.start()
+                            },
+                            retentionDays = retentionDays,
+                            setRetentionDays = { d ->
+                                retentionDays = d
+                                prefs.edit().putInt("retentionDays", d).apply()
+                                if (d > 0) Thread {
+                                    val count = store.applyRetention()
+                                    val newFloor = prefs.getLong("smsFloor", 0L)
+                                    runOnUiThread {
+                                        smsFloor = newFloor
+                                        if (count > 0) Toast.makeText(this@MainActivity, "Removed $count payments older than ${d}d", Toast.LENGTH_SHORT).show()
+                                    }
+                                }.start()
+                            },
+                            restoreYearSms = { rescanYear(); smsFloor = prefs.getLong("smsFloor", 0L) },
+                            openTour = { showTour = true }))
                     }
                     Spacer(Modifier.height(120.dp))
                 }
