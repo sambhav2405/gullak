@@ -119,6 +119,34 @@ class MainActivity : FragmentActivity() {
             .onFailure { Toast.makeText(this, "Export failed. Choose another location.", Toast.LENGTH_LONG).show() }
     }
 
+    private val saveBackup = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        away = false
+        if (uri != null) Thread {
+            val res = runCatching {
+                val json = Store.get(this).exportBackupJson()
+                contentResolver.openOutputStream(uri)!!.use { it.write(json.toByteArray()) }
+            }
+            runOnUiThread {
+                res.onSuccess { Toast.makeText(this, "Full backup saved", Toast.LENGTH_SHORT).show() }
+                    .onFailure { Toast.makeText(this, "Backup failed: ${it.message}", Toast.LENGTH_LONG).show() }
+            }
+        }.start()
+    }
+
+    private val pickBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        away = false
+        if (uri != null) Thread {
+            val res = runCatching {
+                val json = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+                Store.get(this).importBackupJson(json)
+            }
+            runOnUiThread {
+                res.onSuccess { r -> Toast.makeText(this, "Restored ${r.txs} payments, ${r.names} names, ${r.rules} rules", Toast.LENGTH_LONG).show() }
+                    .onFailure { Toast.makeText(this, "Restore failed: ${it.message}", Toast.LENGTH_LONG).show() }
+            }
+        }.start()
+    }
+
     private fun askPermissions() {
         away = true
         val list = mutableListOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS)
@@ -244,9 +272,9 @@ class MainActivity : FragmentActivity() {
                 limits = if (value != null) limits + (name to value) else limits - name
                 prefs.edit().putString("limits", writeLimits(limits)).apply()
                 Thread { Alerts.checkBudget(this@MainActivity) }.start()
-            }, hidden = hidden, toggleHidden = { hidden = !hidden; prefs.edit().putBoolean("hidden", hidden).apply() })
+            }, hidden = hidden, toggleHidden = { hidden = !hidden; prefs.edit().putBoolean("hidden", hidden).apply(); KharchaWidget.updateAll(this@MainActivity) })
 
-        BackHandler(tab != "home") { if (tab == "trail") tab = "list" else { find = ""; tab = "home" } }
+        BackHandler(tab != "home") { if (tab == "trail") tab = "list" else if (tab == "udhaar" || tab == "recurring") tab = "stats" else { find = ""; tab = "home" } }
         Box(Modifier.fillMaxSize()) {
             key(tab) {
                 val m = Modifier.fillMaxSize().padding(horizontal = 16.dp)
@@ -260,19 +288,24 @@ class MainActivity : FragmentActivity() {
                         "analysis" -> Analysis(app)
                         "rules" -> Rules(app)
                         "gap" -> GapScreen(app)
+                        "udhaar" -> UdhaarScreen(app)
+                        "recurring" -> RecurringScreen(app)
                         "settings" -> Settings(weekLimit, theme, weeklyOn, listening(), permitted, budget, alerts, reminder, SettingsActions(
                             apply = apply, export = { away = true; saveCsv.launch("kharcha.csv") }, grant = { askPermissions() },
                             test = { sendTest() }, rescan = { rescan() },
                             setBudget = { b, a ->
                                 budget = b; alerts = a
                                 prefs.edit().putLong("budget", b).putString("alerts", a.joinToString(",")).apply()
+                                KharchaWidget.updateAll(this@MainActivity)
                             },
                             setReminder = { reminder = it; prefs.edit().putBoolean("reminder", it).apply(); Reminder.schedule(this@MainActivity) },
                             statement = { away = true; pickStatement.launch(arrayOf("application/pdf")) },
                             listenerSettings = { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
                             setWeekLimit = { weekLimit = it; prefs.edit().putLong("weekLimit", it).apply(); Thread { Alerts.checkBudget(this@MainActivity) }.start() },
                             setWeekly = { weeklyOn = it; prefs.edit().putBoolean("weekly", it).apply(); Reminder.schedule(this@MainActivity) },
-                            checkUpdate = { Updater.check(this@MainActivity, "gullak", "Gullak.apk", byHand = true) }))
+                            checkUpdate = { Updater.check(this@MainActivity, "gullak", "Gullak.apk", byHand = true) },
+                            backup = { away = true; saveBackup.launch("gullak-backup-${fmt("yyyy-MM-dd", System.currentTimeMillis())}.json") },
+                            restore = { away = true; pickBackup.launch(arrayOf("application/json", "text/plain", "*/*")) }))
                     }
                     Spacer(Modifier.height(120.dp))
                 }

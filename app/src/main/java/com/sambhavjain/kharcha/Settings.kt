@@ -102,7 +102,7 @@ class SettingsActions(
     val apply: (Theme) -> Unit, val export: () -> Unit, val grant: () -> Unit, val test: () -> Unit, val rescan: () -> Unit,
     val setBudget: (Long, Set<Int>) -> Unit, val setReminder: (Boolean) -> Unit,
     val statement: () -> Unit, val listenerSettings: () -> Unit, val setWeekly: (Boolean) -> Unit, val setWeekLimit: (Long) -> Unit,
-    val checkUpdate: () -> Unit = {}
+    val checkUpdate: () -> Unit = {}, val backup: () -> Unit = {}, val restore: () -> Unit = {}
 )
 
 @Composable
@@ -183,6 +183,8 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
         T("Internet is used only to check GitHub releases for app updates. Cloud backup is off. Your notes, UPI names, categories and rules stay through app updates. Uninstalling the app or clearing its data deletes them.", 13)
     }
     Cta("Check for update", t.butter, Modifier.fillMaxWidth().padding(bottom = 10.dp), act.checkUpdate)
+    Cta("Backup everything (JSON)", t.mint, Modifier.fillMaxWidth().padding(bottom = 10.dp), act.backup)
+    Cta("Restore from backup", t.card, Modifier.fillMaxWidth().padding(bottom = 10.dp), act.restore)
     Cta("Export to CSV", t.card, Modifier.fillMaxWidth(), act.export)
     T("The exported file is not encrypted. Keep it somewhere safe.", 12, Modifier.padding(top = 8.dp), color = t.onBg)
 }

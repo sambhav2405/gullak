@@ -181,6 +181,23 @@ fun Home(app: App) {
     if (unnamed > 0) Puff(Modifier.fillMaxWidth().padding(top = 12.dp), color = t.mint, onClick = { app.find = "?"; app.go("list") }, padding = PaddingValues(18.dp, 13.dp)) {
         T("$unnamed payments need a name", 14, color = onColor(t.mint), bold = true)
     }
+    val udhaar = remember(app.txs, app.names) { udhaarLedger(app.txs, app.names) }
+    val udhaarDue = udhaar.filter { it.netDue > 0 }.sumOf { it.netDue }
+    if (udhaar.isNotEmpty()) Puff(Modifier.fillMaxWidth().padding(top = 12.dp), onClick = { app.go("udhaar") }, padding = PaddingValues(16.dp, 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Sticker("Loan", 32.dp)
+            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                T("Udhaar / Dost hisab", 14, bold = true)
+                T(if (udhaarDue > 0) "${show(udhaarDue)} baki lena hai (${udhaar.count { it.netDue > 0 }} log)" else "Sab hisab barabar hai", 12, color = t.dim)
+            }
+            T("Open", 13, color = t.accent, bold = true)
+        }
+    }
+    val dueSoon = remember(app.txs, app.names) { detectRecurring(app.txs, app.names, now).firstOrNull { it.nextDueTime - now <= 5 * 86_400_000L } }
+    if (dueSoon != null) Puff(Modifier.fillMaxWidth().padding(top = 12.dp), color = t.butter, onClick = { app.go("recurring") }, padding = PaddingValues(16.dp, 12.dp)) {
+        val ink = onColor(t.butter)
+        T("Upcoming bill: ${dueSoon.title} (${show(dueSoon.amount)}) around ${fmt("d MMM", dueSoon.nextDueTime)}", 13, color = ink, bold = true)
+    }
 
     if (cats.isEmpty()) Puff(Modifier.fillMaxWidth().padding(top = 18.dp)) { T("No spending this month yet. Payments appear here when the bank SMS arrives, or add cash.", 14) }
     else {
@@ -266,6 +283,16 @@ fun Stats(app: App) {
 
     Heading("Insights")
     PlanSummary(app)
+    Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.spacedBy(10.dp)) {
+        Puff(Modifier.weight(1f), color = t.mint, onClick = { app.go("udhaar") }, padding = PaddingValues(14.dp, 12.dp)) {
+            val ink = onColor(t.mint)
+            Column { T("Udhaar / Split", 14, color = ink, bold = true); T("Dena–lena hisab", 11, color = ink.copy(0.75f)) }
+        }
+        Puff(Modifier.weight(1f), color = t.butter, onClick = { app.go("recurring") }, padding = PaddingValues(14.dp, 12.dp)) {
+            val ink = onColor(t.butter)
+            Column { T("Recurring bills", 14, color = ink, bold = true); T("Monthly repeats", 11, color = ink.copy(0.75f)) }
+        }
+    }
     Spacer(Modifier.height(14.dp))
     ChipRow(listOf("7 days", "Month", "Year", "Custom"), period) { period = it }
     if (period == "Custom") Row(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(10.dp)) {
@@ -468,6 +495,112 @@ fun GapScreen(app: App) {
                     app.store?.add(Tx(time = g.time - 1, amount = -g.missing, account = g.account, note = "Missed payment",
                         category = if (g.missing > 0) "Other" else "Income", source = "gap"))
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun UdhaarScreen(app: App) {
+    val t = LocalTheme.current
+    val ledgers = remember(app.txs, app.names) { udhaarLedger(app.txs, app.names) }
+    var expanded by remember { mutableStateOf<String?>(null) }
+    val totalGiven = ledgers.sumOf { it.given }
+    val totalGot = ledgers.sumOf { it.gotBack }
+    val netDue = totalGiven - totalGot
+    val green = if (t.dark) t.mint else Color(0xFF0E7C58)
+
+    Heading("Udhaar / Dost hisab")
+    Puff(Modifier.fillMaxWidth().padding(bottom = 12.dp), padding = PaddingValues(16.dp)) {
+        Column {
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
+                Stat("Diya (Given)", money(totalGiven), t.butter, Modifier.weight(1f))
+                Stat("Wapas aaya", money(totalGot), t.mint, Modifier.weight(1f))
+            }
+            T(
+                when {
+                    netDue > 0 -> "Kul baki lena hai: ${money(netDue)}"
+                    netDue < 0 -> "Kul aapko dena hai: ${money(-netDue)}"
+                    else -> "Sab hisab barabar hai ✓"
+                },
+                16, Modifier.padding(top = 12.dp), color = if (netDue == 0L) green else t.ink, bold = true
+            )
+            T("Tip: Kisi bhi payment par tap karke 'Loan' category chunein — us dost se aaye credits yahan auto-judege.", 11, Modifier.padding(top = 4.dp), color = t.dim)
+        }
+    }
+
+    if (ledgers.isEmpty()) Puff(Modifier.fillMaxWidth()) { T("Abhi koi Loan/Udhaar entry nahi hai.") }
+    ledgers.forEach { f ->
+        val isOpen = expanded == f.key
+        Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp), onClick = { expanded = if (isOpen) null else f.key }, padding = PaddingValues(14.dp, 12.dp)) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Sticker("Loan", 38.dp)
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        T(f.title, 15, bold = true, lines = 1)
+                        T("Diya ${money(f.given)}  •  Wapas ${money(f.gotBack)}", 12, color = t.dim, lines = 1)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        T(
+                            when {
+                                f.netDue > 0 -> "${money(f.netDue)} baki"
+                                f.netDue < 0 -> "Give ${money(-f.netDue)}"
+                                else -> "Settled ✓"
+                            },
+                            15,
+                            color = if (f.netDue > 0) t.accent else green,
+                            bold = true
+                        )
+                        T("${f.txs.size} entries", 11, color = t.dim)
+                    }
+                }
+                if (isOpen) {
+                    Spacer(Modifier.height(10.dp))
+                    f.txs.forEach { tx -> TxRow(app, tx) }
+                    if (f.netDue > 0) Cta("Mark ${money(f.netDue)} settled (cash received)", t.mint, Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                        app.store?.add(Tx(time = System.currentTimeMillis(), amount = f.netDue, account = "", party = f.txs.firstOrNull { it.party.isNotEmpty() }?.party.orEmpty(),
+                            note = "${f.title} settled", category = "Loan", source = "cash"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RecurringScreen(app: App) {
+    val t = LocalTheme.current
+    val now = System.currentTimeMillis()
+    val items = remember(app.txs, app.names) { detectRecurring(app.txs, app.names, now) }
+    val monthlyEst = items.sumOf { if (it.intervalDays <= 10) it.amount * 4 else it.amount }
+
+    Heading("Recurring bills & repeats")
+    Puff(Modifier.fillMaxWidth().padding(bottom = 12.dp), padding = PaddingValues(16.dp)) {
+        Column {
+            T("Estimated monthly fixed cost", 12, color = t.dim)
+            T(money(monthlyEst), 28, bold = true)
+            T("${items.size} repeating payment(s) detected from your history", 12, color = t.dim)
+        }
+    }
+
+    if (items.isEmpty()) Puff(Modifier.fillMaxWidth()) { T("Abhi 2+ baar repeat hone wale monthly bills/recharges detect nahi hue hain.") }
+    items.forEach { item ->
+        val daysLeft = ((item.nextDueTime - now) / 86_400_000L).toInt()
+        val dueLabel = when {
+            daysLeft < 0 -> "Expected ${-daysLeft}d ago (~${fmt("d MMM", item.nextDueTime)})"
+            daysLeft == 0 -> "Expected today"
+            daysLeft <= 5 -> "Due in $daysLeft day(s) (${fmt("d MMM", item.nextDueTime)})"
+            else -> "Next ~${fmt("d MMM", item.nextDueTime)}"
+        }
+        Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp), onClick = { app.find = item.title; app.go("list") }, padding = PaddingValues(14.dp, 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Sticker(item.category, 38.dp)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    T(item.title, 15, bold = true, lines = 1)
+                    T("Every ~${item.intervalDays}d  •  Last ${fmt("d MMM", item.lastTime)}  •  ${item.count}×", 11, color = t.dim, lines = 1)
+                    T(dueLabel, 12, color = if (daysLeft in 0..5) t.accent else t.dim, bold = daysLeft in 0..5)
+                }
+                T(money(item.amount), 15, bold = true)
             }
         }
     }

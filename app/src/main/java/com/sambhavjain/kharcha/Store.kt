@@ -8,12 +8,15 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.mutableIntStateOf
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Locale
 
 /** App की private storage में SQLite. कुछ भी phone से बाहर नहीं जाता। */
 class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", null, 9) {
-    private val prefs = c.getSharedPreferences("p", 0)
+    private val appContext = c.applicationContext
+    private val prefs = appContext.getSharedPreferences("p", 0)
     companion object {
         @Volatile private var inst: Store? = null
         fun get(c: Context) = inst ?: synchronized(this) { inst ?: Store(c.applicationContext).also { inst = it } }
@@ -27,7 +30,12 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
     // पढ़ने वाले लिखने वाले का इंतज़ार न करें (वरना screen अटकती है)
     override fun onConfigure(db: SQLiteDatabase) { db.enableWriteAheadLogging() }
 
-    private fun changed() { if (!quiet) Handler(Looper.getMainLooper()).post { version.intValue++ } }
+    private fun changed() {
+        if (!quiet) Handler(Looper.getMainLooper()).post {
+            version.intValue++
+            runCatching { KharchaWidget.updateAll(appContext) }
+        }
+    }
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE tx(id INTEGER PRIMARY KEY, time INTEGER, amount INTEGER, account TEXT, party TEXT, ref TEXT, balance INTEGER, note TEXT, category TEXT, source TEXT, dedup TEXT UNIQUE, skip INTEGER DEFAULT 0)")
@@ -308,5 +316,153 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
         return "date,amount,account,party,category,note,balance\n" + txs().joinToString("\n") {
             listOf(f.format(it.time), r(it.amount), q(it.account), q(it.party), q(it.category), q(it.note), it.balance?.let(::r).orEmpty()).joinToString(",")
         }
+    }
+
+    data class RestoreReport(val txs: Int, val names: Int, val rules: Int)
+
+    fun exportBackupJson(): String {
+        val root = JSONObject().put("version", 1).put("exportedAt", System.currentTimeMillis())
+        val txArr = JSONArray()
+        readableDatabase.rawQuery("SELECT time,amount,account,party,ref,balance,note,category,source,dedup,skip FROM tx", null).use { c ->
+            while (c.moveToNext()) {
+                txArr.put(JSONObject().apply {
+                    put("time", c.getLong(0))
+                    put("amount", c.getLong(1))
+                    put("account", c.getString(2))
+                    put("party", c.getString(3))
+                    put("ref", c.getString(4))
+                    if (!c.isNull(5)) put("balance", c.getLong(5))
+                    put("note", c.getString(6))
+                    put("category", c.getString(7))
+                    put("source", c.getString(8))
+                    if (!c.isNull(9)) put("dedup", c.getString(9))
+                    put("skip", c.getInt(10))
+                })
+            }
+        }
+        val ruleArr = JSONArray()
+        for (r in rules()) ruleArr.put(JSONObject().apply {
+            if (r.amount != null) put("amount", r.amount)
+            put("party", r.party); put("account", r.account); put("note", r.note); put("category", r.category)
+        })
+        val catArr = JSONArray()
+        readableDatabase.rawQuery("SELECT name FROM cat", null).use { c -> while (c.moveToNext()) catArr.put(c.getString(0)) }
+        val payeeArr = JSONArray()
+        readableDatabase.rawQuery("SELECT upi,name,category FROM payee", null).use { c ->
+            while (c.moveToNext()) payeeArr.put(JSONObject().put("upi", c.getString(0)).put("name", c.getString(1)).put("category", c.getString(2) ?: ""))
+        }
+        val goneArr = JSONArray()
+        readableDatabase.rawQuery("SELECT dedup FROM gone", null).use { c -> while (c.moveToNext()) goneArr.put(c.getString(0)) }
+        val prefObj = JSONObject().apply {
+            put("limits", prefs.getString("limits", ""))
+            put("budget", prefs.getLong("budget", 0))
+            put("alerts", prefs.getString("alerts", "80,100"))
+            put("weekLimit", prefs.getLong("weekLimit", 0))
+            put("weekly", prefs.getBoolean("weekly", true))
+            put("reminder", prefs.getBoolean("reminder", true))
+            put("theme", prefs.getString("theme", "mithai"))
+            put("hidden", prefs.getBoolean("hidden", false))
+        }
+        return root.put("tx", txArr).put("rule", ruleArr).put("cat", catArr).put("payee", payeeArr).put("gone", goneArr).put("prefs", prefObj).toString()
+    }
+
+    @Synchronized fun importBackupJson(raw: String): RestoreReport {
+        val root = JSONObject(raw)
+        var txsAdded = 0
+        var namesAdded = 0
+        var rulesAdded = 0
+        val db = writableDatabase
+        quiet = true
+        db.beginTransaction()
+        try {
+            root.optJSONArray("cat")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val name = arr.optString(i).trim()
+                    if (name.isNotEmpty()) db.insertWithOnConflict("cat", null, ContentValues().apply { put("name", name) }, SQLiteDatabase.CONFLICT_IGNORE)
+                }
+            }
+            root.optJSONArray("payee")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val upi = o.optString("upi")
+                    val name = o.optString("name")
+                    if (upi.isNotEmpty() && name.isNotEmpty()) {
+                        val row = db.insertWithOnConflict("payee", null, ContentValues().apply {
+                            put("upi", upi); put("name", name); put("category", o.optString("category", ""))
+                        }, SQLiteDatabase.CONFLICT_IGNORE)
+                        if (row >= 0) namesAdded++
+                    }
+                }
+            }
+            root.optJSONArray("gone")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val d = arr.optString(i)
+                    if (d.isNotEmpty()) db.insertWithOnConflict("gone", null, ContentValues().apply { put("dedup", d) }, SQLiteDatabase.CONFLICT_IGNORE)
+                }
+            }
+            val existingRules = rules().map { "${it.amount}|${it.party}|${it.account}|${it.note}|${it.category}" }.toMutableSet()
+            root.optJSONArray("rule")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val amt = if (o.has("amount") && !o.isNull("amount")) o.getLong("amount") else null
+                    val party = o.optString("party", "")
+                    val acc = o.optString("account", "")
+                    val note = o.optString("note", "")
+                    val cat = o.optString("category", "")
+                    val sig = "$amt|$party|$acc|$note|$cat"
+                    if (note.isNotEmpty() && sig !in existingRules) {
+                        db.insert("rule", null, ContentValues().apply {
+                            put("amount", amt); put("party", party); put("account", acc); put("note", note); put("category", cat)
+                        })
+                        existingRules += sig
+                        rulesAdded++
+                    }
+                }
+            }
+            root.optJSONArray("tx")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val time = o.getLong("time")
+                    val amount = o.getLong("amount")
+                    val acc = o.optString("account", "")
+                    val party = o.optString("party", "")
+                    val ref = o.optString("ref", "")
+                    val bal = if (o.has("balance") && !o.isNull("balance")) o.getLong("balance") else null
+                    val note = o.optString("note", "")
+                    val cat = o.optString("category", "")
+                    val src = o.optString("source", "sms")
+                    val dedup = if (o.has("dedup") && !o.isNull("dedup")) o.getString("dedup") else null
+                    val skip = o.optInt("skip", 0)
+                    if (dedup == null) {
+                        val dup = db.rawQuery("SELECT 1 FROM tx WHERE time=? AND amount=? AND note=? AND source=? LIMIT 1",
+                            arrayOf("$time", "$amount", note, src)).use { it.moveToFirst() }
+                        if (dup) continue
+                    }
+                    val row = db.insertWithOnConflict("tx", null, ContentValues().apply {
+                        put("time", time); put("amount", amount); put("account", acc); put("party", party); put("ref", ref)
+                        put("balance", bal); put("note", note); put("category", cat); put("source", src); put("dedup", dedup); put("skip", skip)
+                    }, SQLiteDatabase.CONFLICT_IGNORE)
+                    if (row >= 0) txsAdded++
+                }
+            }
+            root.optJSONObject("prefs")?.let { p ->
+                prefs.edit().apply {
+                    if (p.has("limits")) putString("limits", p.optString("limits", ""))
+                    if (p.has("budget")) putLong("budget", p.optLong("budget", 0))
+                    if (p.has("alerts")) putString("alerts", p.optString("alerts", "80,100"))
+                    if (p.has("weekLimit")) putLong("weekLimit", p.optLong("weekLimit", 0))
+                    if (p.has("weekly")) putBoolean("weekly", p.optBoolean("weekly", true))
+                    if (p.has("reminder")) putBoolean("reminder", p.optBoolean("reminder", true))
+                    if (p.has("theme")) putString("theme", p.optString("theme", "mithai"))
+                    if (p.has("hidden")) putBoolean("hidden", p.optBoolean("hidden", false))
+                }.apply()
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+            quiet = false
+            changed()
+        }
+        return RestoreReport(txsAdded, namesAdded, rulesAdded)
     }
 }

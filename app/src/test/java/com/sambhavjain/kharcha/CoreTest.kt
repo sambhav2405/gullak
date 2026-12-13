@@ -633,4 +633,48 @@ class CoreTest {
         assertEquals(115088L, gaps[0].missing)
         assertEquals(71000L to 5000L, latestAccountBalance(all, tStart))
     }
+
+    @Test fun otherBankSmsAndUdhaarAndRecurring() {
+        val hdfc = parseSms("AD-HDFCBK", "Sent Rs.250.00 From HDFC Bank A/C *1234 To Zomato On 13-12-26 Ref 612345678901")!!
+        assertEquals(Sms(-25000L, "1234", "Zomato", "612345678901", null), hdfc)
+
+        val hdfcCr = parseSms("AD-HDFCBK", "Rs.500.00 credited to HDFC Bank A/c XX1234 on 13-12-26 from VPA rahul@okaxis (UPI Ref No 612345678902)")!!
+        assertEquals(Sms(50000L, "1234", "rahul@okaxis", "612345678902", null), hdfcCr)
+
+        val sbi = parseSms("JX-SBIUPI", "Dear UPI user A/C X1234 debited by 150.0 on date 13Dec26 trf to SHARMA STORE Refno 612345678903. If not u? call1800111109 -SBI")!!
+        assertEquals(Sms(-15000L, "1234", "SHARMA STORE", "612345678903", null), sbi)
+
+        val icici = parseSms("AX-ICICIB", "ICICI Bank Acct XX1234 debited for Rs 320.00 on 13-Dec-26; SWIGGY credited. UPI:612345678904. Avl Bal Rs 5,400.00.")!!
+        assertEquals(Sms(-32000L, "1234", "SWIGGY", "612345678904", 540000L), icici)
+
+        val kotak = parseSms("VM-KOTAKB", "Sent Rs.120.00 from Kotak Bank AC X1234 to chai@ybl on 13-12-26.UPI Ref 612345678905")!!
+        assertEquals(Sms(-12000L, "1234", "chai@ybl", "612345678905", null), kotak)
+
+        val axis = parseSms("AX-AXISBK", "INR 450.00 debited from A/c no. XX1234 on 13-12-26 at UBER INDIA. Avl Bal: INR 9,200.50 - Axis Bank")!!
+        assertEquals(Sms(-45000L, "1234", "UBER INDIA", "", 920050L), axis)
+
+        val names = mapOf("dost@ybl" to "Rahul")
+        val uList = udhaarLedger(listOf(
+            Tx(1, 1000, -159900L, "8612", party = "dost@ybl", category = "Loan"),
+            Tx(2, 2000, 156900L, "8612", party = "dost@ybl", category = "Income"),
+            Tx(3, 3000, -50000L, "8612", party = "other@ybl", category = "Food")
+        ), names)
+        assertEquals(1, uList.size)
+        assertEquals("Rahul", uList[0].title)
+        assertEquals(159900L, uList[0].given)
+        assertEquals(156900L, uList[0].gotBack)
+        assertEquals(3000L, uList[0].netDue)
+
+        val day = 86_400_000L
+        val now = 100 * day
+        val rec = detectRecurring(listOf(
+            Tx(10, now - 60 * day, -815000L, "8612", note = "Rent", category = "Bill"),
+            Tx(11, now - 30 * day, -815000L, "8612", note = "Rent", category = "Bill"),
+            Tx(12, now - 15 * day, -5000L, "8612", note = "Chai", category = "Chai")
+        ), emptyMap(), now)
+        assertEquals(1, rec.size)
+        assertEquals("Rent", rec[0].title)
+        assertEquals(30, rec[0].intervalDays)
+        assertEquals(815000L, rec[0].amount)
+    }
 }

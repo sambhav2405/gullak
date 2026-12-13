@@ -19,13 +19,15 @@ data class Gap(val account: String, val time: Long, val expected: Long, val actu
 private const val MONEY = """(?:Rs\.?|INR|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)"""
 private val amountRe = Regex(MONEY, RegexOption.IGNORE_CASE)
 private val balanceRe = Regex("""(?:Avl\.?\s*Bal|Avbl\.?\s*Bal|Total\s*Bal|Clear\s*Bal|Available\s*Balance|Balance|Bal)\s*(?:is|amt|amount)?\s*[:\-]?\s*$MONEY""", RegexOption.IGNORE_CASE)
-private val accountRe = Regex("""(?:A/\s*C|Acct?|Account)\.?\s*(?:No\.?)?\s*[:\-]?\s*[Xx*.\s]*(\d{3,})""", RegexOption.IGNORE_CASE)
-private val refRe = Regex("""(?:Ref|UTR|RRN)(?:\s*No)?\.?\s*[:\-]?\s*(\d{6,})""", RegexOption.IGNORE_CASE)
-private val debitRe = Regex("""\bDr\.?\s+from\s+(?:your\s+)?A/C|\bdebited\b|\bwithdraw(?:n|al)\b|\bspent\b""", RegexOption.IGNORE_CASE)
-private val creditRe = Regex("""\bCr\.?\s+to\s+(?:your\s+)?A/C|\bcredited\b|\bdeposited\b|\breceived\b""", RegexOption.IGNORE_CASE)
+private val accountRe = Regex("""(?:A/?\s*C|Acct?|Account|Card)\.?\s*(?:No\.?)?\s*[:\-]?\s*[Xx*.\s]*(\d{3,})""", RegexOption.IGNORE_CASE)
+private val refRe = Regex("""(?:Ref|UTR|RRN|UPI)(?:\s*No)?\.?\s*[:\-]?\s*(\d{6,})""", RegexOption.IGNORE_CASE)
+private val debitRe = Regex("""\bDr\.?\s+from\s+(?:your\s+)?A/?C|\bdebited\b|\bwithdraw(?:n|al)\b|\bspent\b|\bsent\b|\bpaid\b|\btransferred\b""", RegexOption.IGNORE_CASE)
+private val creditRe = Regex("""\bCr\.?\s+to\s+(?:your\s+)?A/?C|\bcredited\b|\bdeposited\b|\breceived\b""", RegexOption.IGNORE_CASE)
 private val junkRe = Regex("""\bOTP\b|one[\s-]*time|will\s+(?:shortly\s+)?be\s+(?:auto[\s-]*)?(?:debited|deducted|charged|paid)|has\s+requested|requesting|\bfailed\b|\bdeclined\b|\boffer\b|\bloan\b""", RegexOption.IGNORE_CASE)
-private val toRe = Regex("""(?:Cr\.?\s+to|\bto\b|\bat\b)\s+(?!A/\s*C)([A-Za-z0-9._\-]+@[A-Za-z0-9]+|[A-Z][A-Za-z0-9 &.\-]{2,30}?)(?=\.\s|\s+Ref|\s+Avl|\s+on\s|\s*\(|,|$)""")
-private val byRe = Regex("""(?:\bby\b|\bfrom\b)\s+(?!A/\s*C|your|UPI\b)([A-Za-z0-9._\-]+@[A-Za-z0-9]+|[A-Z][A-Za-z0-9 &\-]{2,30}?)(?=\.?\s|,|\(|$)""")
+private val toRe = Regex("""(?:[Cc]r\.?\s+[Tt]o|\b[Tt]o\b|\b[Aa]t\b)\s+(?![Aa]/?\s*[Cc]\b)([A-Za-z0-9._\-]+@[A-Za-z0-9]+|[A-Z][A-Za-z0-9 &.\-]{2,30}?)(?=\.\s|\s+Ref|\s+Avl|\s+[Oo]n\s|\s+UPI\b|\s*\(|,|$)""")
+private val byRe = Regex("""(?:\b[Bb]y\b|\b[Ff]rom\b)\s+(?:VPA\s+)?(?![Aa]/?\s*[Cc]\b|[Yy]our|UPI\b)([A-Za-z0-9._\-]+@[A-Za-z0-9]+|[A-Z][A-Za-z0-9 &\-]{2,30}?)(?=\.?\s|,|\(|$)""")
+private val bareAmtRe = Regex("""(?:debited|credited|sent|paid|received|withdrawn)\s+(?:by|for|with|of)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)""", RegexOption.IGNORE_CASE)
+private val iciciToRe = Regex(""";\s*([A-Z][A-Za-z0-9 &.\-]{2,30}?)\s+credited""")
 private val yourAccountRe = Regex("""\byour\s+(?:account|a/\s*c)\b""", RegexOption.IGNORE_CASE)
 
 fun paise(s: String): Long? = s.replace(",", "").trim().toBigDecimalOrNull()?.movePointRight(2)?.toLong()
@@ -46,9 +48,12 @@ fun parseSms(sender: String, body: String): Sms? {
         c == null -> true
         else -> d.range.first < c.range.first
     }
-    val amount = amountRe.findAll(body).firstOrNull { bal == null || it.range.first !in bal.range }?.let { paise(it.groupValues[1]) } ?: return null
+    val amount = amountRe.findAll(body).firstOrNull { bal == null || it.range.first !in bal.range }?.let { paise(it.groupValues[1]) }
+        ?: bareAmtRe.find(body)?.let { paise(it.groupValues[1]) }
+        ?: return null
     if (amount <= 0) return null
-    val party = (if (debit) toRe else byRe).find(body)?.groupValues?.get(1)?.trim().orEmpty()
+    val party = ((if (debit) toRe else byRe).find(body)?.groupValues?.get(1)
+        ?: if (debit) iciciToRe.find(body)?.groupValues?.get(1) else null)?.trim().orEmpty()
     return Sms(if (debit) -amount else amount, account, party, ref, bal?.let { paise(it.groupValues[1]) })
 }
 
@@ -839,3 +844,104 @@ fun findTrailGaps(txs: List<Tx>, start: Tx): List<TrailGap> {
 fun latestAccountBalance(txs: List<Tx>, start: Tx): Pair<Long, Long>? =
     txs.filter { sameAccount(it.account, start.account) && it.balance != null && (it.time >= start.time) }
         .maxWithOrNull(inOrder)?.let { it.balance!! to it.time }
+
+/* ---------- उधार / दोस्त हिसाब ---------- */
+data class FriendLedger(
+    val key: String,
+    val title: String,
+    val given: Long,
+    val gotBack: Long,
+    val netDue: Long,
+    val txs: List<Tx>
+)
+
+private fun personKey(tx: Tx, names: Map<String, String>): Pair<String, String>? {
+    val named = if (tx.party.isNotEmpty()) findName(names, tx.party) ?: tx.party else ""
+    val raw = named.ifBlank { tx.note }.trim()
+    if (raw.isEmpty()) return null
+    return raw.lowercase() to raw
+}
+
+/**
+ * उधार (Loan) और उस व्यक्ति से वापस आए पैसों का पूरा हिसाब:
+ * जिस व्यक्ति को Loan दिया (या जिससे Loan वापस मिला), उसके नाम/UPI के सभी Loan लेन-देन
+ * और उसी व्यक्ति से आए हुए credits मिलाकर "कितना दिया, कितना वापस आया, कितना बाकी" बताता है।
+ */
+fun udhaarLedger(txs: List<Tx>, names: Map<String, String>): List<FriendLedger> {
+    val loanKeys = mutableSetOf<String>()
+    val titles = mutableMapOf<String, String>()
+    for (tx in txs) {
+        if (tx.category == "Loan") {
+            val (k, t) = personKey(tx, names) ?: continue
+            loanKeys += k
+            titles.putIfAbsent(k, t)
+        }
+    }
+    if (loanKeys.isEmpty()) return emptyList()
+    val grouped = linkedMapOf<String, MutableList<Tx>>()
+    for (k in loanKeys) grouped[k] = mutableListOf()
+    for (tx in txs.sortedByDescending { it.time }) {
+        val (k, t) = personKey(tx, names) ?: continue
+        if (k !in loanKeys) continue
+        if (tx.category == "Loan" || tx.amount > 0) {
+            grouped.getValue(k) += tx
+            if (tx.party.isNotEmpty() && findName(names, tx.party) != null) titles[k] = t
+        }
+    }
+    return grouped.entries.mapNotNull { (k, list) ->
+        if (list.isEmpty()) null else {
+            val given = -list.filter { it.amount < 0 }.sumOf { it.amount }
+            val gotBack = list.filter { it.amount > 0 }.sumOf { it.amount }
+            FriendLedger(k, titles[k] ?: k, given, gotBack, given - gotBack, list)
+        }
+    }.sortedWith(compareByDescending<FriendLedger> { Math.abs(it.netDue) }.thenByDescending { it.given })
+}
+
+/* ---------- हर महीने दोहराने वाले बिल / रिचार्ज / किराया ---------- */
+data class RecurringItem(
+    val key: String,
+    val title: String,
+    val category: String,
+    val amount: Long,
+    val intervalDays: Int,
+    val lastTime: Long,
+    val nextDueTime: Long,
+    val count: Int
+)
+
+fun detectRecurring(txs: List<Tx>, names: Map<String, String>, now: Long): List<RecurringItem> {
+    val dayMs = 86_400_000L
+    val spends = txs.filter { it.amount < 0 && !it.skip && it.category != "Loan" }
+    val byKey = spends.groupBy { tx ->
+        val who = if (tx.party.isNotEmpty()) findName(names, tx.party) ?: tx.party else ""
+        who.ifBlank { tx.note }.trim().lowercase()
+    }.filterKeys { it.isNotEmpty() }
+
+    val out = mutableListOf<RecurringItem>()
+    for ((k, group) in byKey) {
+        if (group.size < 2) continue
+        val sorted = group.sortedBy { it.time }
+        val gaps = mutableListOf<Double>()
+        val amounts = mutableListOf<Long>()
+        for (i in 1 until sorted.size) {
+            val d = (sorted[i].time - sorted[i - 1].time).toDouble() / dayMs
+            if (d in 20.0..40.0 || d in 6.0..8.5) gaps += d
+        }
+        if (gaps.isEmpty()) continue
+        val avgGap = gaps.average()
+        val typical = sorted.map { -it.amount }.sorted()[sorted.size / 2]
+        for (tx in sorted) {
+            val a = -tx.amount
+            if (Math.abs(a - typical) <= typical * 0.25 + 500) amounts += a
+        }
+        if (amounts.size < 2) continue
+        val last = sorted.last()
+        val interval = Math.round(avgGap).toInt().coerceAtLeast(7)
+        val title = if (last.party.isNotEmpty()) (findName(names, last.party) ?: last.party) else last.note
+        val cat = last.category.ifEmpty { nameCategory(title).ifEmpty { "Bill" } }
+        var next = last.time + interval * dayMs
+        while (next < now - 15 * dayMs) next += interval * dayMs
+        out += RecurringItem(k, title, cat, typical, interval, last.time, next, sorted.size)
+    }
+    return out.sortedBy { it.nextDueTime }
+}
