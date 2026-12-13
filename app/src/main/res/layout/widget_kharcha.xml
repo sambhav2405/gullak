@@ -5,7 +5,7 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:padding="10dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -20,19 +20,19 @@
             android:layout_weight="1"
             android:text="Gullak"
             android:textColor="#0F3B2E"
-            android:textSize="14sp"
+            android:textSize="13sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widget_udhaar"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/widget_pill_warm"
-            android:paddingLeft="8dp"
-            android:paddingTop="3dp"
-            android:paddingRight="8dp"
-            android:paddingBottom="3dp"
+            android:paddingLeft="7dp"
+            android:paddingTop="2dp"
+            android:paddingRight="7dp"
+            android:paddingBottom="2dp"
             android:text="Udhaar ₹0"
             android:textColor="#8A5648"
             android:textSize="10sp"
@@ -44,37 +44,35 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/widget_pill_mint"
-            android:paddingLeft="10dp"
-            android:paddingTop="3dp"
-            android:paddingRight="10dp"
-            android:paddingBottom="3dp"
+            android:paddingLeft="8dp"
+            android:paddingTop="2dp"
+            android:paddingRight="8dp"
+            android:paddingBottom="2dp"
             android:text="Bal ₹0"
             android:textColor="#0F3B2E"
-            android:textSize="11sp"
+            android:textSize="10sp"
             android:textStyle="bold" />
     </LinearLayout>
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="7dp"
+        android:layout_height="0dp"
+        android:layout_marginTop="5dp"
+        android:layout_weight="1"
         android:orientation="horizontal">
 
         <LinearLayout
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
+            android:layout_height="match_parent"
+            android:layout_marginEnd="5dp"
             android:layout_weight="1"
             android:background="@drawable/widget_pill_warm"
+            android:gravity="center_vertical"
             android:orientation="vertical"
-            android:padding="9dp">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Today spent"
-                android:textColor="#8A5648"
-                android:textSize="11sp" />
+            android:paddingLeft="8dp"
+            android:paddingTop="4dp"
+            android:paddingRight="8dp"
+            android:paddingBottom="4dp">
 
             <TextView
                 android:id="@+id/widget_today"
@@ -84,7 +82,7 @@
                 android:maxLines="1"
                 android:text="₹0"
                 android:textColor="#452640"
-                android:textSize="19sp"
+                android:textSize="16sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -93,26 +91,22 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Month ₹0"
+                android:text="Today • Month ₹0"
                 android:textColor="#8A5648"
-                android:textSize="11sp" />
+                android:textSize="10sp" />
         </LinearLayout>
 
         <LinearLayout
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="match_parent"
             android:layout_weight="1"
             android:background="@drawable/widget_pill_mint"
+            android:gravity="center_vertical"
             android:orientation="vertical"
-            android:padding="9dp">
-
-            <TextView
-                android:id="@+id/widget_right_label"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Safe / day"
-                android:textColor="#2E6B58"
-                android:textSize="11sp" />
+            android:paddingLeft="8dp"
+            android:paddingTop="4dp"
+            android:paddingRight="8dp"
+            android:paddingBottom="4dp">
 
             <TextView
                 android:id="@+id/widget_right_val"
@@ -122,7 +116,7 @@
                 android:maxLines="1"
                 android:text="Set plan"
                 android:textColor="#0F3B2E"
-                android:textSize="19sp"
+                android:textSize="16sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -131,9 +125,9 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Tap to plan"
+                android:text="Safe/day • Tap"
                 android:textColor="#2E6B58"
-                android:textSize="11sp" />
+                android:textSize="10sp" />
         </LinearLayout>
     </LinearLayout>
 
@@ -141,19 +135,19 @@
         android:id="@+id/widget_last"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="4dp"
         android:ellipsize="end"
         android:maxLines="1"
         android:text="No payments yet"
         android:textColor="#4E7D6C"
-        android:textSize="11sp" />
+        android:textSize="10sp" />
 
     <ProgressBar
         android:id="@+id/widget_bar"
         style="?android:attr/progressBarStyleHorizontal"
         android:layout_width="match_parent"
-        android:layout_height="6dp"
-        android:layout_marginTop="4dp"
+        android:layout_height="4dp"
+        android:layout_marginTop="3dp"
         android:max="100"
         android:progress="0"
         android:progressDrawable="@drawable/widget_progress" />
@@ -161,37 +155,37 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="7dp"
+        android:layout_marginTop="5dp"
         android:orientation="horizontal">
 
         <TextView
             android:id="@+id/widget_scan_btn"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
+            android:layout_marginEnd="5dp"
             android:layout_weight="1"
             android:background="@drawable/widget_btn_coral"
             android:gravity="center"
-            android:paddingTop="6dp"
-            android:paddingBottom="6dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
             android:text="Scan QR"
             android:textColor="#FFFFFF"
-            android:textSize="11sp"
+            android:textSize="10sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widget_cash_btn"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
+            android:layout_marginEnd="5dp"
             android:layout_weight="1"
             android:background="@drawable/widget_btn"
             android:gravity="center"
-            android:paddingTop="6dp"
-            android:paddingBottom="6dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
             android:text="+ Cash"
             android:textColor="#FFFFFF"
-            android:textSize="11sp"
+            android:textSize="10sp"
             android:textStyle="bold" />
 
         <TextView
@@ -201,11 +195,11 @@
             android:layout_weight="1"
             android:background="@drawable/widget_pill_mint"
             android:gravity="center"
-            android:paddingTop="6dp"
-            android:paddingBottom="6dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
             android:text="Hisab"
             android:textColor="#0F3B2E"
-            android:textSize="11sp"
+            android:textSize="10sp"
             android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

@@ -107,10 +107,9 @@ class KharchaWidget : AppWidgetProvider() {
                 views.setViewVisibility(R.id.widget_udhaar, View.GONE)
             }
             views.setTextViewText(R.id.widget_today, show(todaySpent))
-            views.setTextViewText(R.id.widget_month, "Month ${show(monthSpent)}")
-            views.setTextViewText(R.id.widget_right_label, rightLabel)
+            views.setTextViewText(R.id.widget_month, "Today • Month ${show(monthSpent)}")
             views.setTextViewText(R.id.widget_right_val, rightVal)
-            views.setTextViewText(R.id.widget_right_sub, rightSub)
+            views.setTextViewText(R.id.widget_right_sub, "$rightLabel • $rightSub")
             views.setTextViewText(R.id.widget_last, lastText)
             views.setProgressBar(R.id.widget_bar, 100, barProgress, false)
 
