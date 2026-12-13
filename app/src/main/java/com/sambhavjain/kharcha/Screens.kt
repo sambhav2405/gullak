@@ -233,26 +233,22 @@ fun Home(app: App) {
         }
     }
 
+    val pick: (String) -> Unit = { app.find = it; app.go("list") }
     if (cats.isEmpty()) {
         Puff(Modifier.fillMaxWidth().padding(top = 14.dp)) { T("No spending in this period yet. SMS & app notifications appear automatically.", 14) }
     } else {
         Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            T("Top categories", 18, color = t.onBg, bold = true)
+            T("Where it went", 18, color = t.onBg, bold = true)
             T("Full insights →", 13, Modifier.clickable { app.go("stats") }.padding(4.dp), color = t.accent, bold = true)
         }
-        val topCat = cats.first().second.coerceAtLeast(1)
-        Puff(Modifier.fillMaxWidth(), padding = PaddingValues(14.dp, 10.dp)) {
-            Column {
-                cats.take(4).forEach { (name, v) ->
-                    Column(Modifier.fillMaxWidth().clickable { app.find = name; app.go("list") }.padding(vertical = 5.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Sticker(name, 26.dp)
-                            T(name, 14, Modifier.weight(1f).padding(horizontal = 10.dp), bold = true, lines = 1)
-                            T(show(v), 14, bold = true)
-                        }
-                        Box(Modifier.padding(top = 4.dp)) { Meter(v.toFloat() / topCat, catColor(name), t.ink.copy(0.08f)) }
-                    }
-                }
+        when (t.viz) {
+            Viz.BUBBLES -> Bubbles(cats, pick)
+            Viz.TREEMAP -> Treemap(cats, pick)
+            Viz.TOWERS -> Puff(Modifier.fillMaxWidth()) { Towers(week(app.txs)) }
+            Viz.CLOCK -> {
+                val days = LongArray(cal.getActualMaximum(Calendar.DAY_OF_MONTH))
+                spends(month).forEach { x -> val d = Calendar.getInstance().apply { timeInMillis = x.time }.get(Calendar.DAY_OF_MONTH) - 1; if (d in days.indices) days[d] -= x.amount }
+                MonthClock(days.toList(), cal.get(Calendar.DAY_OF_MONTH) - 1, show(spent))
             }
         }
     }
