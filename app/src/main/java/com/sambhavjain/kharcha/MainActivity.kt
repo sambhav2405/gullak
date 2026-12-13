@@ -224,7 +224,6 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Updater.check(this, "gullak", "Gullak.apk")
         enableEdgeToEdge()
         refresh()
         if (!permitted && savedInstanceState == null) askPermissions()
@@ -244,7 +243,7 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    override fun onStart() { super.onStart(); if (!away) refresh() }
+    override fun onStart() { super.onStart(); Updater.check(this, "gullak", "Gullak.apk"); if (!away) refresh() }
     override fun onPostResume() { super.onPostResume(); if (!away) unlock() }
     override fun onStop() {
         super.onStop()
