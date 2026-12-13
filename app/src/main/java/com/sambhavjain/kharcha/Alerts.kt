@@ -100,15 +100,70 @@ object Alerts {
         checkLimits(c)
         checkWeek(c)
         val prefs = c.getSharedPreferences("p", 0)
-        val budget = prefs.getLong("budget", 0)
+        val mStart = monthStart(System.currentTimeMillis())
+        val baseBudget = prefs.getLong("budget", 0)
+        val extra = prefs.getLong("extra.$mStart", 0)
+        val budget = if (baseBudget > 0) baseBudget + extra else 0L
         if (budget <= 0 || !allowed(c)) return
-        val start = monthStart(System.currentTimeMillis())
+        val trackFrom = prefs.getLong("trackFrom", 0L)
+        val start = maxOf(mStart, trackFrom)
         val spent = total(Store.get(c).txs().filter { it.time >= start })
-        val fresh = alertLevels(c).filter { spent * 100 >= budget * it && !prefs.getBoolean("warned.$start.$budget.$it", false) }
+        val fresh = alertLevels(c).filter { spent * 100 >= budget * it && !prefs.getBoolean("warned.$mStart.$budget.$it", false) }
         if (fresh.isEmpty()) return
-        prefs.edit().apply { fresh.forEach { putBoolean("warned.$start.$budget.$it", true) } }.apply()
+        prefs.edit().apply { fresh.forEach { putBoolean("warned.$mStart.$budget.$it", true) } }.apply()
         nm(c).notify(-2, base(c).setContentTitle(if (spent >= budget) "Monthly budget crossed" else "${fresh.max()}% of budget used")
             .setContentText("${money(spent)} of ${money(budget)} spent this month.").build())
+    }
+
+    /** Banking/UPI app kholne par 0-battery reminder: aaj kitna kharch hua & aaj kitna safe hai */
+    fun payGuard(c: Context) {
+        if (!allowed(c)) return
+        val prefs = c.getSharedPreferences("p", 0)
+        val txs = Store.get(c).txs()
+        val now = System.currentTimeMillis()
+        val dayStart = java.util.Calendar.getInstance().apply {
+            timeInMillis = now
+            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val mStart = monthStart(now)
+        val trackFrom = prefs.getLong("trackFrom", 0L)
+        val effMonthStart = maxOf(mStart, trackFrom)
+
+        val todaySpent = spent(txs.filter { it.time >= maxOf(dayStart, trackFrom) })
+        val monthSpent = spent(txs.filter { it.time >= effMonthStart })
+        val balSum = balances(txs).values.sum()
+        val baseBudget = prefs.getLong("budget", 0L)
+        val extra = prefs.getLong("extra.$mStart", 0L)
+        val effBudget = if (baseBudget > 0) baseBudget + extra else 0L
+
+        val saveTarget = prefs.getLong("saveTarget", 0L)
+        val saveDays = prefs.getInt("saveDays", 0)
+        val savePoolPref = prefs.getLong("savePool", 0L)
+
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = now }
+        val dailyInfo = when {
+            saveDays > 0 -> {
+                val pool = if (savePoolPref > 0) savePoolPref else balSum
+                val p = savingsPlan(pool, saveTarget, saveDays, todaySpent)
+                "Safe/day ${money(p.safePerDay)} (${money(p.leftToday)} left today)"
+            }
+            effBudget > 0 -> {
+                val f = forecast(monthSpent, effBudget, cal.get(java.util.Calendar.DAY_OF_MONTH), cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH))
+                val perDay = f.perDay ?: 0L
+                "Budget left ${money((effBudget - monthSpent).coerceAtLeast(0L))} • ~${money(perDay)}/day"
+            }
+            balSum > 0 -> "Bank balance ${money(balSum)}"
+            else -> "Month spent ${money(monthSpent)}"
+        }
+
+        val title = "Aaj ${money(todaySpent)} kharch · Sambhal ke!"
+        val body = buildString {
+            append(dailyInfo)
+            if (effBudget > 0 && saveDays > 0) append(" • Month ${money(monthSpent)}/${money(effBudget)}")
+            if (balSum > 0 && saveDays > 0) append(" • Bal ${money(balSum)}")
+        }
+        val open = PendingIntent.getActivity(c, -9, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        nm(c).notify(-9, base(c).setContentTitle(title).setContentText(body).setStyle(Notification.BigTextStyle().bigText(body)).setContentIntent(open).setTimeoutAfter(45_000).build())
     }
 
     /** category की limit के 80% और 100% पर महीने में एक-एक बार */

@@ -102,12 +102,16 @@ class SettingsActions(
     val apply: (Theme) -> Unit, val export: () -> Unit, val grant: () -> Unit, val test: () -> Unit, val rescan: () -> Unit,
     val setBudget: (Long, Set<Int>) -> Unit, val setReminder: (Boolean) -> Unit,
     val statement: () -> Unit, val listenerSettings: () -> Unit, val setWeekly: (Boolean) -> Unit, val setWeekLimit: (Long) -> Unit,
-    val checkUpdate: () -> Unit = {}, val backup: () -> Unit = {}, val restore: () -> Unit = {}
+    val checkUpdate: () -> Unit = {}, val backup: () -> Unit = {}, val restore: () -> Unit = {},
+    val trackFrom: Long = 0L, val setTrackFrom: (Long) -> Unit = {}, val guessOld: () -> Unit = {},
+    val payGuardOn: Boolean = false, val setPayGuard: (Boolean) -> Unit = {}, val payGuardAccess: () -> Unit = {}, val testPayGuard: () -> Unit = {},
+    val isGuardEnabled: Boolean = false
 )
 
 @Composable
 fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Boolean, permitted: Boolean, budget: Long, alerts: Set<Int>, reminder: Boolean, act: SettingsActions) {
     val t = LocalTheme.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     var preview by remember { mutableStateOf<Theme?>(null) }
     preview?.let { p ->
         androidx.activity.compose.BackHandler { preview = null }
@@ -130,13 +134,55 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
             Cta("Import UPI statement", t.butter, Modifier.fillMaxWidth(), act.statement)
         }
     }
-    Puff(Modifier.fillMaxWidth(), onClick = act.listenerSettings) {
+    Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp), onClick = act.listenerSettings) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                T("Learn names from UPI app notifications", 15, bold = true)
-                T("Android lets Gullak see all notifications. It only reads PhonePe, GPay, Paytm and BHIM, and only keeps the name.", 12, color = t.dim)
+                T("Read PhonePe, Paytm, GPay & Telegram alerts", 15, bold = true)
+                T("Captures shop names & missed app payments without creating duplicate entries when bank SMS arrives.", 12, color = t.dim)
             }
             T(if (listening) "On" else "Off", 14, color = t.accent, bold = true)
+        }
+    }
+    Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp), onClick = act.payGuardAccess) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    T("Pay alert on opening UPI / Bank app", 15, bold = true)
+                    T("Shows today's spend & daily safe limit when PhonePe/GPay/Bank opens (0% background battery).", 12, color = t.dim)
+                }
+                T(if (act.isGuardEnabled) "On" else "Setup", 14, color = t.accent, bold = true)
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.spacedBy(8.dp)) {
+                Chip(if (act.payGuardOn) "Alerts active ✓" else "Alerts paused", act.payGuardOn) { act.setPayGuard(!act.payGuardOn) }
+                Chip("Test alert", false) { act.testPayGuard() }
+            }
+        }
+    }
+    Heading("Start fresh & clean old history")
+    Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+        Column {
+            T(
+                if (act.trackFrom > 0L) "Tracking budget & limits since ${fmt("d MMM yyyy", act.trackFrom)}. Older SMS are still kept in History."
+                else "Purani khichdi nahi edit karni? Track fresh from today, or auto-guess old unnamed payments.",
+                13, color = t.dim
+            )
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
+                Cta("Track from today", t.mint, Modifier.weight(1f)) {
+                    val cal = java.util.Calendar.getInstance().apply {
+                        set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+                    }
+                    act.setTrackFrom(cal.timeInMillis)
+                }
+                Cta("Pick date", t.butter, Modifier.weight(1f)) {
+                    val c = java.util.Calendar.getInstance().apply { if (act.trackFrom > 0) timeInMillis = act.trackFrom }
+                    android.app.DatePickerDialog(context, { _, y, m, d ->
+                        val picked = java.util.Calendar.getInstance().apply { set(y, m, d, 0, 0, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis
+                        act.setTrackFrom(picked)
+                    }, c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH), c.get(java.util.Calendar.DAY_OF_MONTH)).show()
+                }
+            }
+            if (act.trackFrom > 0L) Cta("Show all history in budget again", t.card, Modifier.fillMaxWidth().padding(top = 8.dp)) { act.setTrackFrom(0L) }
+            Cta("Auto-guess old unnamed payments", t.card, Modifier.fillMaxWidth().padding(top = 8.dp), act.guessOld)
         }
     }
     Heading("Monthly budget")

@@ -97,18 +97,48 @@ object Statement {
 }
 
 /**
- * सिर्फ़ PhonePe, Google Pay, Paytm, BHIM की notification पढ़ता है, सिर्फ़ नाम सीखने के लिए.
- * इससे कभी कोई नया खर्च नहीं जुड़ता, इसलिए दोहरी entry नहीं होती। Settings से खुद चालू करना पड़ता है।
+ * PhonePe, Google Pay, Paytm, BHIM, Amazon Pay, CRED, WhatsApp, Telegram आदि के payment notifications पढ़ता है.
+ * यदि SMS पहले से है तो सिर्फ़ नाम सीखता है; SMS न आए (जैसे Telegram alert / wallet) तो सुरक्षित entry जोड़ता है (बिना दोहरी एंट्री के)।
  */
 class PayListener : NotificationListenerService() {
-    private val apps = setOf(PHONEPE, "com.google.android.apps.nbu.paisa.user", "net.one97.paytm", "in.org.npci.upiapp")
+    private val apps = setOf(
+        PHONEPE,
+        "com.google.android.apps.nbu.paisa.user",
+        "net.one97.paytm",
+        "in.org.npci.upiapp",
+        "in.amazon.mShop.android.shopping",
+        "com.dreamplug.androidapp",
+        "money.super.payments",
+        "com.whatsapp",
+        "org.telegram.messenger",
+        "org.telegram.messenger.web",
+        "org.thunderdog.challegram",
+        "com.fampay.in",
+        "indwin.c3.shareapp",
+        "com.naviapp",
+        "com.sbi.lotusintouch",
+        "com.csam.icici.bank.imobile",
+        "com.snapwork.hdfc",
+        "com.bob.bobworld"
+    )
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName !in apps) return
+        if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val extras = sbn.notification.extras
-        val alert = listOfNotNull(extras.getCharSequence(Notification.EXTRA_TITLE), extras.getCharSequence(Notification.EXTRA_TEXT))
-            .firstNotNullOfOrNull { parseAppAlert(it.toString()) } ?: return
+        val parts = listOfNotNull(
+            extras.getCharSequence(Notification.EXTRA_TITLE),
+            extras.getCharSequence(Notification.EXTRA_BIG_TEXT),
+            extras.getCharSequence(Notification.EXTRA_TEXT),
+            extras.getCharSequence(Notification.EXTRA_SUB_TEXT)
+        ).map { it.toString().trim() }.filter { it.isNotEmpty() }.distinct()
+        if (parts.isEmpty()) return
+        val combined = parts.joinToString("\n")
         val time = sbn.postTime
-        Thread { Store.get(this).learn(alert.first, alert.second, time) }.start()
+        Thread {
+            val store = Store.get(this)
+            val added = store.takeNotification(sbn.packageName, combined, time)
+            if (added != null) Alerts.announce(this, added)
+        }.start()
     }
 }

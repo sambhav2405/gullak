@@ -40,7 +40,7 @@ fun AddSheet(
     x: Tx, history: List<Tx>, cats: List<String>, payee: String,
     save: (note: String, category: String, payeeName: String) -> Unit,
     addCategory: (String) -> Unit, delete: (() -> Unit)?, skip: ((Boolean) -> Unit)? = null,
-    after: (() -> Unit)? = null
+    after: (() -> Unit)? = null, addExtra: (() -> Unit)? = null
 ) {
     val t = LocalTheme.current
     var note by remember(x.id) { mutableStateOf(x.note) }
@@ -76,7 +76,8 @@ fun AddSheet(
             }
         }
         if (after != null) Cta("See what happened after this", t.butter, Modifier.fillMaxWidth().padding(bottom = 10.dp), after)
-        if (skip != null && x.amount < 0) Cta(if (x.skip) "Count it in my limit again" else "Don't count in my limit (fees, rent)",
+        if (addExtra != null && x.amount > 0) Cta("Add ${money(x.amount)} to extra budget (Movie/Pocket)", t.mint, Modifier.fillMaxWidth().padding(bottom = 10.dp), addExtra)
+        if (skip != null && x.amount < 0) Cta(if (x.skip) "Count it in monthly budget again" else "Separate money (Don't cut budget — Rent/Movie)",
             t.mint, Modifier.fillMaxWidth().padding(bottom = 10.dp)) { skip(!x.skip) }
         Field(note, { note = it }, "Add a note (optional)")
         @OptIn(ExperimentalLayoutApi::class)

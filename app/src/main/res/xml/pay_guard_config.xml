@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/pay_guard_desc"
+    android:notificationTimeout="800"
+    android:packageNames="com.phonepe.app,com.google.android.apps.nbu.paisa.user,net.one97.paytm,in.org.npci.upiapp,com.sbi.lotusintouch,com.sbi.SBIFreedomPlus,com.csam.icici.bank.imobile,com.snapwork.hdfc,com.axis.mobile,com.msf.kbank.mobile,com.bob.bobworld,in.amazon.mShop.android.shopping,com.dreamplug.androidapp" />

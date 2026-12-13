@@ -532,17 +532,27 @@ fun notInApp(entries: List<Entry>, txs: List<Tx>): List<Entry> {
 }
 
 private val alertPatterns = listOf(
-    true to Regex("""(?:paid|sent)\s+(?:Rs\.?|₹|INR)\s*([0-9,.]+)\s+to\s+(.+)""", RegexOption.IGNORE_CASE),
-    true to Regex("""(?:Rs\.?|₹|INR)\s*([0-9,.]+)\s+(?:paid|sent)\s+to\s+(.+)""", RegexOption.IGNORE_CASE),
-    false to Regex("""received\s+(?:Rs\.?|₹|INR)\s*([0-9,.]+)\s+from\s+(.+)""", RegexOption.IGNORE_CASE),
+    true to Regex("""(?:you\s+)?(?:paid|sent|transferred|debited)\s+(?:Rs\.?|₹|INR)\s*([0-9][0-9,]*(?:\.\d{1,2})?)\s+(?:to|at)\s+(.+)""", RegexOption.IGNORE_CASE),
+    true to Regex("""(?:Rs\.?|₹|INR)\s*([0-9][0-9,]*(?:\.\d{1,2})?)\s+(?:paid|sent|debited)\s+(?:to|at|via)\s+(.+)""", RegexOption.IGNORE_CASE),
+    true to Regex("""(?:paid|sent)\s+to\s+(.+?)\s+(?:Rs\.?|₹|INR)\s*([0-9][0-9,]*(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE),
+    false to Regex("""(?:you\s+)?(?:received|credited|got|refund\s+of|cashback\s+of)\s+(?:with\s+)?(?:Rs\.?|₹|INR)\s*([0-9][0-9,]*(?:\.\d{1,2})?)\s+(?:from|by|in)\s+(.+)""", RegexOption.IGNORE_CASE),
+    false to Regex("""(?:Rs\.?|₹|INR)\s*([0-9][0-9,]*(?:\.\d{1,2})?)\s+(?:received|credited)\s+(?:from|in)\s+(.+)""", RegexOption.IGNORE_CASE),
+    false to Regex("""received\s+(?:Rs\.?|₹|INR)\s*([0-9][0-9,]*(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE),
 )
 
 /** payment app की notification -> (रकम paise में, भुगतान ऋणात्मक) और नाम */
 fun parseAppAlert(text: String): Pair<Long, String>? {
-    for ((debit, rx) in alertPatterns) {
+    for ((idx, pair) in alertPatterns.withIndex()) {
+        val (debit, rx) = pair
         val m = rx.find(text) ?: continue
-        val amount = paise(m.groupValues[1].trimEnd('.')) ?: continue
-        val name = m.groupValues[2].split(Regex("""\s+(?:successfully|successful|via|using|on|is)\b|[.!|\n]"""))[0].trim()
+        val amtRaw = if (idx == 2) m.groupValues[2] else m.groupValues[1]
+        val whoRaw = when (idx) {
+            2 -> m.groupValues[1]
+            5 -> "Money received"
+            else -> m.groupValues[2]
+        }
+        val amount = paise(amtRaw.trimEnd('.')) ?: continue
+        val name = whoRaw.split(Regex("""\s+(?:successfully|successful|via|using|on|is|from\s+your|into|credited|debited|received)\b|[.!|\n]""", RegexOption.IGNORE_CASE))[0].trim()
         if (amount > 0 && name.length >= 2) return (if (debit) -amount else amount) to name.take(40)
     }
     return null
@@ -906,42 +916,126 @@ data class RecurringItem(
     val intervalDays: Int,
     val lastTime: Long,
     val nextDueTime: Long,
-    val count: Int
+    val count: Int,
+    val dayWindow: String = ""
 )
 
-fun detectRecurring(txs: List<Tx>, names: Map<String, String>, now: Long): List<RecurringItem> {
+fun detectRecurring(txs: List<Tx>, names: Map<String, String>, now: Long, minAmount: Long = 60_000L): List<RecurringItem> {
     val dayMs = 86_400_000L
-    val spends = txs.filter { it.amount < 0 && !it.skip && it.category != "Loan" }
+    val spends = txs.filter { it.amount < 0 && -it.amount >= minAmount && !it.skip && it.category != "Loan" }
     val byKey = spends.groupBy { tx ->
         val who = if (tx.party.isNotEmpty()) findName(names, tx.party) ?: tx.party else ""
         who.ifBlank { tx.note }.trim().lowercase()
     }.filterKeys { it.isNotEmpty() }
 
     val out = mutableListOf<RecurringItem>()
+    val cal = java.util.Calendar.getInstance()
     for ((k, group) in byKey) {
         if (group.size < 2) continue
         val sorted = group.sortedBy { it.time }
         val gaps = mutableListOf<Double>()
-        val amounts = mutableListOf<Long>()
         for (i in 1 until sorted.size) {
             val d = (sorted[i].time - sorted[i - 1].time).toDouble() / dayMs
-            if (d in 20.0..40.0 || d in 6.0..8.5) gaps += d
+            if (d in 22.0..38.0 || d in 12.0..17.0) gaps += d
         }
         if (gaps.isEmpty()) continue
         val avgGap = gaps.average()
         val typical = sorted.map { -it.amount }.sorted()[sorted.size / 2]
-        for (tx in sorted) {
-            val a = -tx.amount
-            if (Math.abs(a - typical) <= typical * 0.25 + 500) amounts += a
-        }
+        if (typical < minAmount) continue
+        val amounts = sorted.map { -it.amount }.filter { a -> Math.abs(a - typical) <= typical * 0.25 + 1000 }
         if (amounts.size < 2) continue
+
+        val doms = sorted.map { tx -> cal.timeInMillis = tx.time; cal.get(java.util.Calendar.DAY_OF_MONTH) }
+        val minDom = doms.min()
+        val maxDom = doms.max()
+        val window = if (maxDom - minDom <= 8) {
+            if (minDom == maxDom) "$minDom tarikh" else "$minDom–$maxDom tarikh"
+        } else ""
+
         val last = sorted.last()
-        val interval = Math.round(avgGap).toInt().coerceAtLeast(7)
+        val interval = Math.round(avgGap).toInt().coerceAtLeast(14)
         val title = if (last.party.isNotEmpty()) (findName(names, last.party) ?: last.party) else last.note
         val cat = last.category.ifEmpty { nameCategory(title).ifEmpty { "Bill" } }
         var next = last.time + interval * dayMs
         while (next < now - 15 * dayMs) next += interval * dayMs
-        out += RecurringItem(k, title, cat, typical, interval, last.time, next, sorted.size)
+        out += RecurringItem(k, title, cat, typical, interval, last.time, next, sorted.size, window)
     }
     return out.sortedBy { it.nextDueTime }
+}
+
+/* ---------- बचत और रोज़ की Safe Limit ---------- */
+data class SavingsPlan(
+    val pool: Long,
+    val saveTarget: Long,
+    val spendable: Long,
+    val days: Int,
+    val safePerDay: Long,
+    val todaySpent: Long,
+    val leftToday: Long,
+    val savePerDay: Long
+)
+
+fun savingsPlan(available: Long, saveTarget: Long, days: Int, todaySpent: Long): SavingsPlan {
+    val d = days.coerceAtLeast(1)
+    val safeTarget = saveTarget.coerceAtLeast(0L)
+    val spendable = (available - safeTarget).coerceAtLeast(0L)
+    val safePerDay = spendable / d
+    val leftToday = (safePerDay - todaySpent).coerceAtLeast(0L)
+    val savePerDay = safeTarget / d
+    return SavingsPlan(available.coerceAtLeast(0L), safeTarget, spendable, d, safePerDay, todaySpent, leftToday, savePerDay)
+}
+
+/** पुराने बिना नाम वाले खर्चों का समझदार अंदाज़ा (Chai, Nashta, Khana, Shopping) */
+fun guessOldPayment(amount: Long, timeMillis: Long, partyOrName: String): Pair<String, String> {
+    if (amount > 0) return "Income" to "Money received"
+    val fromName = nameCategory(partyOrName)
+    if (fromName.isNotEmpty()) return fromName to fromName
+    val absAmt = -amount
+    val hour = java.util.Calendar.getInstance().apply { timeInMillis = timeMillis }.get(java.util.Calendar.HOUR_OF_DAY)
+    val teaHour = hour in 6..11 || hour in 16..20
+    return when {
+        absAmt <= 35_00L -> "Chai" to (if (teaHour) "Chai / Snack" else "Chai")
+        absAmt <= 120_00L -> if (teaHour) "Nashta" to "Nashta / Snack" else "Food" to "Food / Travel"
+        absAmt <= 450_00L -> "Food" to "Khana / Order"
+        absAmt <= 1_500_00L -> "Shopping" to "Shopping / Bill"
+        else -> "Other" to "Payment"
+    }
+}
+
+/* ---------- तारीख से तारीख का पूरा हिसाब (Opening -> +In -> -Rent/Skip -> -Spent -> Closing vs Bank) ---------- */
+data class RangeAccountReport(
+    val opening: Long?,
+    val received: Long,
+    val rentOrFixed: Long,
+    val loanNet: Long,
+    val otherSpent: Long,
+    val expectedClosing: Long?,
+    val bankClosing: Long?,
+    val gap: Long,
+    val categories: List<CatSlice>,
+    val count: Int
+)
+
+fun summarizeRange(txs: List<Tx>, from: Long, to: Long, account: String = ""): RangeAccountReport {
+    val scoped = txs.filter { account.isEmpty() || sameAccount(it.account, account) }.sortedWith(inOrder)
+    val inside = scoped.filter { it.time >= from && it.time < to }
+    val firstIn = inside.firstOrNull()
+    val opening = if (account.isNotEmpty() && firstIn != null) previousBalance(scoped, firstIn) else null
+    val received = inside.filter { it.amount > 0 && it.category != "Loan" }.sumOf { it.amount }
+    val loanCredits = inside.filter { it.amount > 0 && it.category == "Loan" }.sumOf { it.amount }
+    val loanDebits = -inside.filter { it.amount < 0 && it.category == "Loan" }.sumOf { it.amount }
+    val rentOrFixed = -inside.filter { it.amount < 0 && it.skip && it.category != "Loan" }.sumOf { it.amount }
+    val otherSpent = -inside.filter { it.amount < 0 && !it.skip && it.category != "Loan" }.sumOf { it.amount }
+    val netChange = inside.sumOf { it.amount }
+    val expectedClosing = opening?.let { (it + netChange).coerceAtLeast(0L) }
+    val bankClosing = if (account.isNotEmpty()) inside.lastOrNull { it.balance != null }?.balance else null
+    val gap = if (expectedClosing != null && bankClosing != null) expectedClosing - bankClosing else 0L
+    val cats = inside.filter { it.amount < 0 && !it.skip && it.category != "Loan" }
+        .groupBy { trailCategory(it) }
+        .map { (k, l) -> CatSlice(k, -l.sumOf { it.amount }, l.size) }
+        .sortedByDescending { it.amount }
+    return RangeAccountReport(
+        opening, received + loanCredits, rentOrFixed, loanDebits - loanCredits, otherSpent,
+        expectedClosing, bankClosing, gap, cats, inside.size
+    )
 }

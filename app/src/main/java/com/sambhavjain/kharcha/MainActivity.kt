@@ -98,6 +98,10 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun listening() = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
+    private fun guardEnabled(): Boolean {
+        val enabled = android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+        return enabled.contains(packageName, ignoreCase = true) && enabled.contains("PayGuardService", ignoreCase = true)
+    }
     private var asking = false
     /** permission या file चुनने वाली खिड़की खुली हो तो लौटने पर दोबारा lock न करो */
     private var away = false
@@ -208,6 +212,7 @@ class MainActivity : FragmentActivity() {
         refresh()
         if (!permitted && savedInstanceState == null) askPermissions()
         jump = intent.getBooleanExtra("unnamed", false)
+        intent.getStringExtra("openTab")?.let { if (it.isNotEmpty()) tab = it }
         Reminder.schedule(this)
         setContent { Root() }
     }
@@ -215,6 +220,7 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra("unnamed", false)) jump = true
+        intent.getStringExtra("openTab")?.let { if (it.isNotEmpty()) tab = it }
     }
 
     override fun onStart() { super.onStart(); if (!away) refresh() }
@@ -259,20 +265,74 @@ class MainActivity : FragmentActivity() {
         val data = loaded ?: return
         if (jump) { jump = false; find = "?"; tab = "list" }
         val prefs = remember { getSharedPreferences("p", 0) }
+        val mStart = remember { monthStart(System.currentTimeMillis()) }
         var limits by remember { mutableStateOf(parseLimits(prefs.getString("limits", "")!!)) }
         var weeklyOn by remember { mutableStateOf(prefs.getBoolean("weekly", true)) }
         var weekLimit by remember { mutableLongStateOf(prefs.getLong("weekLimit", 0)) }
         var budget by remember { mutableLongStateOf(prefs.getLong("budget", 0)) }
+        var extraBudget by remember { mutableLongStateOf(prefs.getLong("extra.$mStart", 0L)) }
+        var trackFrom by remember { mutableLongStateOf(prefs.getLong("trackFrom", 0L)) }
+        var saveTarget by remember { mutableLongStateOf(prefs.getLong("saveTarget", 0L)) }
+        var saveDays by remember { mutableIntStateOf(prefs.getInt("saveDays", 0)) }
+        var savePool by remember { mutableLongStateOf(prefs.getLong("savePool", 0L)) }
+        var payGuardOn by remember { mutableStateOf(prefs.getBoolean("payGuard", true)) }
         var hidden by remember { mutableStateOf(prefs.getBoolean("hidden", false)) }
         var alerts by remember { mutableStateOf(Alerts.alertLevels(this)) }
         var reminder by remember { mutableStateOf(prefs.getBoolean("reminder", true)) }
+
+        fun guessUnnamed() {
+            Thread {
+                val n = store.smartGuessUnnamed(trackFrom)
+                runOnUiThread {
+                    Toast.makeText(this@MainActivity, if (n > 0) "Auto-guessed $n old payments" else "No unnamed payments to guess", Toast.LENGTH_SHORT).show()
+                }
+            }.start()
+        }
+
+        fun addExtra(delta: Long) {
+            val next = (extraBudget + delta).coerceAtLeast(0L)
+            extraBudget = next
+            prefs.edit().putLong("extra.$mStart", next).apply()
+            KharchaWidget.updateAll(this@MainActivity)
+        }
+
         lateinit var app: App
-        app = App(data.txs, data.rules, data.cats, data.names, store, go = { to -> if (to == "scan") startScan() else { find = app.find; tab = to } }, edit = { editing = it }, find = find,
-            budget = budget, weekLimit = weekLimit, limits = limits, setLimit = { name, value ->
+        app = App(
+            data.txs, data.rules, data.cats, data.names, store,
+            go = { to ->
+                when {
+                    to == "scan" -> startScan()
+                    to.startsWith("trail:") -> {
+                        val tid = to.removePrefix("trail:").toLongOrNull()
+                        val target = data.txs.firstOrNull { it.id == tid }
+                        if (target != null) { trailOf = target.id; trailSession.resetFor(target); tab = "trail" }
+                    }
+                    else -> { find = app.find; tab = to }
+                }
+            },
+            edit = { editing = it }, find = find,
+            budget = budget, weekLimit = weekLimit, limits = limits,
+            setLimit = { name, value ->
                 limits = if (value != null) limits + (name to value) else limits - name
                 prefs.edit().putString("limits", writeLimits(limits)).apply()
                 Thread { Alerts.checkBudget(this@MainActivity) }.start()
-            }, hidden = hidden, toggleHidden = { hidden = !hidden; prefs.edit().putBoolean("hidden", hidden).apply(); KharchaWidget.updateAll(this@MainActivity) })
+            },
+            hidden = hidden,
+            toggleHidden = { hidden = !hidden; prefs.edit().putBoolean("hidden", hidden).apply(); KharchaWidget.updateAll(this@MainActivity) },
+            trackFrom = trackFrom,
+            extraBudget = extraBudget,
+            addExtraBudget = { addExtra(it) },
+            saveTarget = saveTarget,
+            saveDays = saveDays,
+            savePool = savePool,
+            setSavings = { target, days, pool ->
+                saveTarget = target; saveDays = days; savePool = pool
+                prefs.edit().putLong("saveTarget", target).putInt("saveDays", days).putLong("savePool", pool).apply()
+                KharchaWidget.updateAll(this@MainActivity)
+                Toast.makeText(this@MainActivity, "Savings & safe daily plan saved", Toast.LENGTH_SHORT).show()
+            },
+            guessOld = { guessUnnamed() }
+        )
 
         BackHandler(tab != "home") { if (tab == "trail") tab = "list" else if (tab == "udhaar" || tab == "recurring") tab = "stats" else { find = ""; tab = "home" } }
         Box(Modifier.fillMaxSize()) {
@@ -305,7 +365,18 @@ class MainActivity : FragmentActivity() {
                             setWeekly = { weeklyOn = it; prefs.edit().putBoolean("weekly", it).apply(); Reminder.schedule(this@MainActivity) },
                             checkUpdate = { Updater.check(this@MainActivity, "gullak", "Gullak.apk", byHand = true) },
                             backup = { away = true; saveBackup.launch("gullak-backup-${fmt("yyyy-MM-dd", System.currentTimeMillis())}.json") },
-                            restore = { away = true; pickBackup.launch(arrayOf("application/json", "text/plain", "*/*")) }))
+                            restore = { away = true; pickBackup.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                            trackFrom = trackFrom,
+                            setTrackFrom = {
+                                trackFrom = it; prefs.edit().putLong("trackFrom", it).apply()
+                                KharchaWidget.updateAll(this@MainActivity)
+                            },
+                            guessOld = { guessUnnamed() },
+                            payGuardOn = payGuardOn,
+                            setPayGuard = { payGuardOn = it; prefs.edit().putBoolean("payGuard", it).apply() },
+                            payGuardAccess = { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                            testPayGuard = { Thread { Alerts.payGuard(this@MainActivity) }.start(); Toast.makeText(this@MainActivity, "Pay alert sent", Toast.LENGTH_SHORT).show() },
+                            isGuardEnabled = guardEnabled()))
                     }
                     Spacer(Modifier.height(120.dp))
                 }
@@ -335,8 +406,9 @@ class MainActivity : FragmentActivity() {
                     AddSheet(x, app.txs, app.cats, findName(app.names, x.party).orEmpty(),
                         { note, cat, name -> store.setName(x.party, name); store.edit(x.id, note, cat); editing = null; Thread { Alerts.checkBudget(this@MainActivity) }.start() },
                         { store.addCategory(it) }, { store.delete(x.id); editing = null },
-                        { store.setSkip(x.id, it); editing = null; Toast.makeText(this@MainActivity, if (it) "Kept out of your limit" else "Counted again", Toast.LENGTH_SHORT).show() },
-                        { trailOf = x.id; trailSession.resetFor(x); tab = "trail"; editing = null })
+                        { store.setSkip(x.id, it); editing = null; Toast.makeText(this@MainActivity, if (it) "Kept as separate money" else "Counted in budget again", Toast.LENGTH_SHORT).show() },
+                        { trailOf = x.id; trailSession.resetFor(x); tab = "trail"; editing = null },
+                        { addExtra(x.amount); editing = null; Toast.makeText(this@MainActivity, "Added ${money(x.amount)} to extra budget", Toast.LENGTH_SHORT).show() })
                 }
             }
         }

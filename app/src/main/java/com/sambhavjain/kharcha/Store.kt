@@ -204,6 +204,29 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
                 }
                 return null
             }
+            // यदि notification से 10 मिनट के भीतर वही रकम पहले जुड़ चुकी है, तो SMS से merge करो (डबल एंट्री नहीं)
+            if (t.source == "sms") {
+                val notifMatch = query(
+                    "WHERE amount=? AND time BETWEEN ? AND ? AND source='notif' ORDER BY abs(time - ?) ASC LIMIT 1",
+                    "${t.amount}", "${t.time - 600_000}", "${t.time + 600_000}", "${t.time}"
+                ).firstOrNull()
+                if (notifMatch != null) {
+                    val mergedParty = if (t.party.isNotEmpty()) t.party else notifMatch.party
+                    if (notifMatch.party.isNotEmpty() && t.party.isNotEmpty() && '@' in t.party && findName(names(), t.party) == null) {
+                        setName(t.party, notifMatch.party)
+                    }
+                    writableDatabase.update("tx", ContentValues().apply {
+                        put("account", t.account.ifEmpty { notifMatch.account })
+                        put("party", mergedParty)
+                        put("ref", t.ref.ifEmpty { notifMatch.ref })
+                        if (t.balance != null) put("balance", t.balance)
+                        put("source", "sms")
+                        put("dedup", dedup)
+                    }, "id=?", arrayOf("${notifMatch.id}"))
+                    changed()
+                    return null
+                }
+            }
         }
         var x = t
         if (x.note.isEmpty()) {
@@ -271,6 +294,56 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
         else query("WHERE source='sms' AND length(account)>=4").map { it.account }.distinct().singleOrNull().orEmpty()
         val s = if (acc == raw.account) raw else raw.copy(account = acc)
         return add(Tx(time = time, amount = s.amount, account = s.account, party = s.party, ref = s.ref, balance = s.balance), dedupKey(s, body))
+    }
+
+    /**
+     * PhonePe / Paytm / GPay / Telegram / Bank app notification को पढ़ो.
+     * अगर 10 मिनट के भीतर वही रकम SMS/Statement से पहले से है, तो सिर्फ़ नाम सीखता है (दोहरी एंट्री नहीं होती)।
+     */
+    @Synchronized fun takeNotification(pkg: String, rawText: String, time: Long): Tx? {
+        parseSms(pkg, rawText)?.let {
+            return take(pkg, rawText, time)
+        }
+        val (amount, who) = parseAppAlert(rawText) ?: return null
+        val nearby = query(
+            "WHERE amount=? AND time BETWEEN ? AND ? ORDER BY abs(time - ?) ASC",
+            "$amount", "${time - 600_000}", "${time + 600_000}", "$time"
+        )
+        if (nearby.isNotEmpty()) {
+            val match = nearby.firstOrNull { it.party.isNotEmpty() && findName(names(), it.party) == null }
+            if (match != null && who.isNotBlank() && who != "Money received") setName(match.party, who)
+            return null
+        }
+        val acc = query("WHERE source='sms' AND length(account)>=4").map { it.account }.distinct().singleOrNull().orEmpty()
+        val dedup = "n:$amount:${time / 120_000L}"
+        val cat = if (amount > 0) "Income" else nameCategory(who)
+        return add(Tx(time = time, amount = amount, account = acc, party = who, category = cat, source = "notif"), dedup)
+    }
+
+    /** पुराने बिना नाम वाले payments को रकम व समय से समझदार अंदाज़ा देता है (जो यूज़र ने लिखे उन्हें कभी नहीं बदलता) */
+    @Synchronized fun smartGuessUnnamed(sinceTime: Long = 0L): Int {
+        val known = names()
+        var updated = 0
+        quiet = true
+        try {
+            for (t in txs()) {
+                if (t.time < sinceTime || t.note.isNotEmpty()) continue
+                val partyLabel = if (t.party.isNotEmpty()) (findName(known, t.party) ?: t.party) else ""
+                val (cat, note) = guessOldPayment(t.amount, t.time, partyLabel)
+                val finalCat = if (t.category.isNotEmpty() && t.category != "Other") t.category else cat
+                if (finalCat.isNotEmpty() || note.isNotEmpty()) {
+                    writableDatabase.update("tx", ContentValues().apply {
+                        put("category", finalCat)
+                        if (t.note.isEmpty()) put("note", note)
+                    }, "id=?", arrayOf("${t.id}"))
+                    updated++
+                }
+            }
+        } finally {
+            quiet = false
+            if (updated > 0) changed()
+        }
+        return updated
     }
 
     data class Scan(val bank: Int, val added: List<Tx>, val latest: Long)
@@ -362,6 +435,11 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
             put("reminder", prefs.getBoolean("reminder", true))
             put("theme", prefs.getString("theme", "mithai"))
             put("hidden", prefs.getBoolean("hidden", false))
+            put("trackFrom", prefs.getLong("trackFrom", 0L))
+            put("saveTarget", prefs.getLong("saveTarget", 0L))
+            put("saveDays", prefs.getInt("saveDays", 0))
+            put("savePool", prefs.getLong("savePool", 0L))
+            put("payGuard", prefs.getBoolean("payGuard", true))
         }
         return root.put("tx", txArr).put("rule", ruleArr).put("cat", catArr).put("payee", payeeArr).put("gone", goneArr).put("prefs", prefObj).toString()
     }
@@ -455,6 +533,11 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
                     if (p.has("reminder")) putBoolean("reminder", p.optBoolean("reminder", true))
                     if (p.has("theme")) putString("theme", p.optString("theme", "mithai"))
                     if (p.has("hidden")) putBoolean("hidden", p.optBoolean("hidden", false))
+                    if (p.has("trackFrom")) putLong("trackFrom", p.optLong("trackFrom", 0L))
+                    if (p.has("saveTarget")) putLong("saveTarget", p.optLong("saveTarget", 0L))
+                    if (p.has("saveDays")) putInt("saveDays", p.optInt("saveDays", 0))
+                    if (p.has("savePool")) putLong("savePool", p.optLong("savePool", 0L))
+                    if (p.has("payGuard")) putBoolean("payGuard", p.optBoolean("payGuard", true))
                 }.apply()
             }
             db.setTransactionSuccessful()

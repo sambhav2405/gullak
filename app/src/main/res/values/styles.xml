@@ -10,4 +10,5 @@
     <color name="cream">#FFF0E2</color>
     <color name="coral">#FF7D68</color>
     <color name="icon_bg">#12A877</color>
+    <string name="pay_guard_desc">Shows your today spend and safe daily limit as a notification when you open a UPI or banking app (0% polling, battery safe).</string>
 </resources>

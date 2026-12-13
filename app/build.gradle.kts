@@ -13,8 +13,8 @@ android {
         applicationId = "com.sambhavjain.kharcha"
         minSdk = 29
         targetSdk = 36
-        versionCode = 19
-        versionName = "2.8"
+        versionCode = 20
+        versionName = "3.0"
     }
     // own key for this app. Never print or commit keystore.properties / *.jks.
     val keys = Properties().apply { rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }

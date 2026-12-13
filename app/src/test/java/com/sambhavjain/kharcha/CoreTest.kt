@@ -677,4 +677,52 @@ class CoreTest {
         assertEquals(30, rec[0].intervalDays)
         assertEquals(815000L, rec[0].amount)
     }
+
+    @Test fun alertsRecurringChaiSavingsAndRangeHisab() {
+        // Multi-app alerts (Telegram / PhonePe / Paytm) credits + debits
+        assertEquals(-5000L to "Sharma Tea", parseAppAlert("You paid ₹50.00 to Sharma Tea via PhonePe"))
+        assertEquals(-15000L to "Rahul", parseAppAlert("Paid to Rahul ₹150"))
+        assertEquals(50000L to "Amazon", parseAppAlert("Refund of ₹500.00 from Amazon credited"))
+        assertEquals(100000L to "Papa", parseAppAlert("Received INR 1,000.00 from Papa"))
+
+        // Recurring: Rs 20 Chai repeated 7 days apart MUST NOT appear; Rent (Rs 8,152, 1-7 tarikh) MUST appear
+        val cal = java.util.Calendar.getInstance().apply { set(2026, 10, 3, 10, 0, 0) }
+        val nov3 = cal.timeInMillis
+        cal.set(2026, 11, 5, 10, 0, 0)
+        val dec5 = cal.timeInMillis
+        val rec = detectRecurring(listOf(
+            Tx(1, nov3, -815200L, "8612", note = "Aunty Rent", category = "Bill"),
+            Tx(2, dec5, -815200L, "8612", note = "Aunty Rent", category = "Bill"),
+            Tx(3, dec5 - 7 * 86_400_000L, -2000L, "8612", note = "Chai", category = "Chai"),
+            Tx(4, dec5, -2000L, "8612", note = "Chai", category = "Chai")
+        ), emptyMap(), dec5 + 86_400_000L)
+        assertEquals(1, rec.size)
+        assertEquals("Aunty Rent", rec[0].title)
+        assertEquals("3–5 tarikh", rec[0].dayWindow)
+
+        // Savings & safe daily allowance
+        val sp = savingsPlan(available = 250000L, saveTarget = 50000L, days = 20, todaySpent = 4000L)
+        assertEquals(200000L, sp.spendable)
+        assertEquals(10000L, sp.safePerDay)
+        assertEquals(6000L, sp.leftToday)
+        assertEquals(2500L, sp.savePerDay)
+
+        // Smart old payment guess
+        assertEquals("Chai", guessOldPayment(-2000L, dec5, "").first)
+        assertEquals("Food", guessOldPayment(-25000L, dec5, "").first)
+
+        // Date range hisab (40 opening + 10000 in - 8152 rent - 1188 food = 700 bank)
+        val tPrev = Tx(1, nov3, -1000L, "8612", balance = 4000L)
+        val tDep = Tx(2, dec5, 1000000L, "8612", category = "Income")
+        val tRent = Tx(3, dec5 + 1000, -815200L, "8612", note = "Rent", category = "Bill", skip = true)
+        val tFood = Tx(4, dec5 + 2000, -118800L, "8612", note = "Khana", category = "Food", balance = 70000L)
+        val rep = summarizeRange(listOf(tPrev, tDep, tRent, tFood), dec5, dec5 + 5000, "8612")
+        assertEquals(4000L, rep.opening)
+        assertEquals(1000000L, rep.received)
+        assertEquals(815200L, rep.rentOrFixed)
+        assertEquals(118800L, rep.otherSpent)
+        assertEquals(70000L, rep.expectedClosing)
+        assertEquals(70000L, rep.bankClosing)
+        assertEquals(0L, rep.gap)
+    }
 }
