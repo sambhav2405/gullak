@@ -6,10 +6,11 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.view.View
 import android.widget.RemoteViews
 import java.util.Calendar
 
-/** Home screen widget: aaj ka kharcha, safe daily limit, bank balance, aur quick +Cash button */
+/** Home screen widget: aaj ka kharcha, safe limit, bank balance, udhaar, last spend aur Scan/Cash/Hisab shortcuts */
 class KharchaWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         for (id in ids) render(context, manager, id)
@@ -36,10 +37,14 @@ class KharchaWidget : AppWidgetProvider() {
             val mStart = monthStart(now)
             val effMonth = maxOf(mStart, trackFrom)
 
-            val txs = Store.get(context).txs()
+            val store = Store.get(context)
+            val txs = store.txs()
+            val names = store.names()
             val todaySpent = spent(txs.filter { it.time >= maxOf(dayStart, trackFrom) })
             val monthSpent = spent(txs.filter { it.time >= effMonth })
             val balSum = balances(txs).values.sum()
+            val udhaarDue = udhaarLedger(txs, names).filter { it.netDue > 0 }.sumOf { it.netDue }
+            val unnamed = txs.count { it.time >= trackFrom && it.open }
 
             val baseBudget = prefs.getLong("budget", 0L)
             val extraBudget = prefs.getLong("extra.$mStart", 0L)
@@ -81,27 +86,43 @@ class KharchaWidget : AppWidgetProvider() {
                 }
             }
 
+            val lastTx = txs.firstOrNull { it.time >= trackFrom }
+            val lastText = buildString {
+                if (unnamed > 0) append("$unnamed unnamed • ")
+                if (lastTx != null) {
+                    val who = lastTx.note.ifEmpty { findName(names, lastTx.party) ?: lastTx.party }.ifEmpty { if (lastTx.amount > 0) "Credit" else "Spend" }
+                    val sign = if (lastTx.amount > 0) "+" else "−"
+                    append("Last: $sign${show(lastTx.amount)} $who")
+                } else {
+                    append("Ready — SMS & app alerts active")
+                }
+            }
+
             val views = RemoteViews(context.packageName, R.layout.widget_kharcha)
             views.setTextViewText(R.id.widget_bal, if (balSum > 0) "Bal ${show(balSum)}" else "Active")
+            if (udhaarDue > 0) {
+                views.setViewVisibility(R.id.widget_udhaar, View.VISIBLE)
+                views.setTextViewText(R.id.widget_udhaar, "Lena ${show(udhaarDue)}")
+            } else {
+                views.setViewVisibility(R.id.widget_udhaar, View.GONE)
+            }
             views.setTextViewText(R.id.widget_today, show(todaySpent))
             views.setTextViewText(R.id.widget_month, "Month ${show(monthSpent)}")
             views.setTextViewText(R.id.widget_right_label, rightLabel)
             views.setTextViewText(R.id.widget_right_val, rightVal)
             views.setTextViewText(R.id.widget_right_sub, rightSub)
+            views.setTextViewText(R.id.widget_last, lastText)
             views.setProgressBar(R.id.widget_bar, 100, barProgress, false)
 
-            val openApp = PendingIntent.getActivity(
-                context, 0,
-                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            val openCash = PendingIntent.getActivity(
-                context, 1,
-                Intent(context, MainActivity::class.java).putExtra("openTab", "cash").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            views.setOnClickPendingIntent(R.id.widget_root, openApp)
-            views.setOnClickPendingIntent(R.id.widget_cash_btn, openCash)
+            fun act(req: Int, tab: String?): PendingIntent {
+                val i = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                if (tab != null) i.putExtra("openTab", tab)
+                return PendingIntent.getActivity(context, req, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            }
+            views.setOnClickPendingIntent(R.id.widget_root, act(0, null))
+            views.setOnClickPendingIntent(R.id.widget_scan_btn, act(1, "scan"))
+            views.setOnClickPendingIntent(R.id.widget_cash_btn, act(2, "cash"))
+            views.setOnClickPendingIntent(R.id.widget_hisab_btn, act(3, "stats"))
             manager.updateAppWidget(id, views)
         }
     }

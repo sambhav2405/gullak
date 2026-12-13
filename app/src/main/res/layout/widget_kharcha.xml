@@ -24,6 +24,22 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/widget_udhaar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/widget_pill_warm"
+            android:paddingLeft="8dp"
+            android:paddingTop="3dp"
+            android:paddingRight="8dp"
+            android:paddingBottom="3dp"
+            android:text="Udhaar ₹0"
+            android:textColor="#8A5648"
+            android:textSize="10sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <TextView
             android:id="@+id/widget_bal"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -41,7 +57,7 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="7dp"
         android:orientation="horizontal">
 
         <LinearLayout
@@ -51,7 +67,7 @@
             android:layout_weight="1"
             android:background="@drawable/widget_pill_warm"
             android:orientation="vertical"
-            android:padding="10dp">
+            android:padding="9dp">
 
             <TextView
                 android:layout_width="wrap_content"
@@ -68,7 +84,7 @@
                 android:maxLines="1"
                 android:text="₹0"
                 android:textColor="#452640"
-                android:textSize="20sp"
+                android:textSize="19sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -88,7 +104,7 @@
             android:layout_weight="1"
             android:background="@drawable/widget_pill_mint"
             android:orientation="vertical"
-            android:padding="10dp">
+            android:padding="9dp">
 
             <TextView
                 android:id="@+id/widget_right_label"
@@ -106,7 +122,7 @@
                 android:maxLines="1"
                 android:text="Set plan"
                 android:textColor="#0F3B2E"
-                android:textSize="20sp"
+                android:textSize="19sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -121,35 +137,74 @@
         </LinearLayout>
     </LinearLayout>
 
+    <TextView
+        android:id="@+id/widget_last"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="No payments yet"
+        android:textColor="#4E7D6C"
+        android:textSize="11sp" />
+
+    <ProgressBar
+        android:id="@+id/widget_bar"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="6dp"
+        android:layout_marginTop="4dp"
+        android:max="100"
+        android:progress="0"
+        android:progressDrawable="@drawable/widget_progress" />
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:gravity="center_vertical"
+        android:layout_marginTop="7dp"
         android:orientation="horizontal">
 
-        <ProgressBar
-            android:id="@+id/widget_bar"
-            style="?android:attr/progressBarStyleHorizontal"
+        <TextView
+            android:id="@+id/widget_scan_btn"
             android:layout_width="0dp"
-            android:layout_height="8dp"
-            android:layout_marginEnd="10dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
             android:layout_weight="1"
-            android:max="100"
-            android:progress="0"
-            android:progressDrawable="@drawable/widget_progress" />
+            android:background="@drawable/widget_btn_coral"
+            android:gravity="center"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:text="Scan QR"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp"
+            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widget_cash_btn"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
             android:background="@drawable/widget_btn"
-            android:paddingLeft="12dp"
-            android:paddingTop="5dp"
-            android:paddingRight="12dp"
-            android:paddingBottom="5dp"
+            android:gravity="center"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
             android:text="+ Cash"
             android:textColor="#FFFFFF"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_hisab_btn"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@drawable/widget_pill_mint"
+            android:gravity="center"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp"
+            android:text="Hisab"
+            android:textColor="#0F3B2E"
             android:textSize="11sp"
             android:textStyle="bold" />
     </LinearLayout>

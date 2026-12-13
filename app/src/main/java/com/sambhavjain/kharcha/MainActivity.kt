@@ -40,6 +40,7 @@ private class Loaded(val txs: List<Tx>, val rules: List<Rule>, val cats: List<St
 
 class MainActivity : FragmentActivity() {
     private var unlocked by mutableStateOf(false)
+    private var wantScan by mutableStateOf(false)
     private var permitted by mutableStateOf(false)
     private var scanning by mutableStateOf(false)
     private var scanResult by mutableStateOf<Store.Scan?>(null)
@@ -228,7 +229,9 @@ class MainActivity : FragmentActivity() {
         refresh()
         if (!permitted && savedInstanceState == null) askPermissions()
         jump = intent.getBooleanExtra("unnamed", false)
-        intent.getStringExtra("openTab")?.let { if (it.isNotEmpty()) tab = it }
+        intent.getStringExtra("openTab")?.let { t ->
+            if (t == "scan") wantScan = true else if (t.isNotEmpty()) tab = t
+        }
         Reminder.schedule(this)
         setContent { Root() }
     }
@@ -236,7 +239,9 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra("unnamed", false)) jump = true
-        intent.getStringExtra("openTab")?.let { if (it.isNotEmpty()) tab = it }
+        intent.getStringExtra("openTab")?.let { t ->
+            if (t == "scan") wantScan = true else if (t.isNotEmpty()) tab = t
+        }
     }
 
     override fun onStart() { super.onStart(); if (!away) refresh() }
@@ -279,6 +284,7 @@ class MainActivity : FragmentActivity() {
             value = withContext(Dispatchers.IO) { Loaded(store.txs(), store.rules(), store.categories(), store.names()) }
         }
         val data = loaded ?: return
+        LaunchedEffect(wantScan, unlocked) { if (wantScan && unlocked) { wantScan = false; startScan() } }
         if (jump) { jump = false; find = "?"; tab = "list" }
         val prefs = remember { getSharedPreferences("p", 0) }
         val mStart = remember { monthStart(System.currentTimeMillis()) }
