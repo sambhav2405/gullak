@@ -271,7 +271,8 @@ class MainActivity : FragmentActivity() {
                             statement = { away = true; pickStatement.launch(arrayOf("application/pdf")) },
                             listenerSettings = { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
                             setWeekLimit = { weekLimit = it; prefs.edit().putLong("weekLimit", it).apply(); Thread { Alerts.checkBudget(this@MainActivity) }.start() },
-                            setWeekly = { weeklyOn = it; prefs.edit().putBoolean("weekly", it).apply(); Reminder.schedule(this@MainActivity) }))
+                            setWeekly = { weeklyOn = it; prefs.edit().putBoolean("weekly", it).apply(); Reminder.schedule(this@MainActivity) },
+                            checkUpdate = { Updater.check(this@MainActivity, "gullak", "Gullak.apk", byHand = true) }))
                     }
                     Spacer(Modifier.height(120.dp))
                 }
