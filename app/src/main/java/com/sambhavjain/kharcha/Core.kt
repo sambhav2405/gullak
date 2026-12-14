@@ -1977,3 +1977,224 @@ fun formatAgentBrief(r: AutopilotReport, dateLabel: String): String = buildStrin
         appendLine("POSSIBLE FORGOTTEN TODAY: " + r.forgottenToday.joinToString { "${it.note} ~${rs(it.amount)}" })
     }
 }
+
+/* ---------- Payday / Pocket Cycle Splitter, Rare-Category Reserve & Budget Shifting ---------- */
+
+data class PocketAllocation(
+    val category: String,
+    val allocated: Long,
+    val perDay: Long,
+    val frequencyDays: Int,
+    val rare: Boolean
+)
+
+data class PocketPlan(
+    val amount: Long,
+    val saveTarget: Long,
+    val spendable: Long,
+    val days: Int,
+    val dailySafe: Long,
+    val allocations: List<PocketAllocation>
+)
+
+data class ShiftSuggestion(val fromCategory: String, val toCategory: String, val amount: Long, val reason: String)
+
+data class CyclePace(
+    val totalSpendable: Long,
+    val spentInCycle: Long,
+    val todaySpent: Long,
+    val remainingTotal: Long,
+    val dailyLimitToday: Long,
+    val leftToday: Long,
+    val dayNumber: Int,
+    val totalDays: Int,
+    val daysLeft: Int
+)
+
+private val defaultDailyStarter = listOf("Food" to 38, "Chai" to 22, "Nashta" to 18, "Travel" to 14, "Shopping" to 8)
+
+/** History ke hisaab se jo categories bahut kam dino me dikhti hain (jaise Petrol), unhe auto-rare maanta hai. */
+fun detectRareCategories(history: List<Tx>, candidates: List<String>, now: Long): Set<String> {
+    val windowStart = now - 60 * 86_400_000L
+    val recent = history.filter { it.amount < 0 && !it.skip && it.category !in nonHabitCats && it.time >= windowStart }
+    if (recent.size < 5) return setOf("Petrol", "Shopping")
+    val byCat = recent.groupBy { it.category }
+    val out = mutableSetOf<String>()
+    for (c in candidates) {
+        if (c in nonHabitCats || c == "Bill") continue
+        val list = byCat[c].orEmpty()
+        val freqDays = list.map { it.time / 86_400_000L }.distinct().size
+        if (freqDays <= 1 && (c == "Petrol" || c == "Shopping" || c == "Fun" || c == "Sehat" || list.isNotEmpty())) {
+            out += c
+        }
+    }
+    return out
+}
+
+/**
+ * Jab ₹500 ya ₹5000 aayein: total paison aur dino ke hisaab se daily safe budget aur
+ * frequency-weighted category allocations nikaalta hai (Petrol jaise rare kharche ko kam reserve milta hai).
+ */
+fun allocatePocketPlan(
+    amount: Long,
+    saveTarget: Long,
+    days: Int,
+    history: List<Tx>,
+    categories: List<String>,
+    rareCategories: Set<String>,
+    now: Long
+): PocketPlan {
+    val d = days.coerceIn(1, 365)
+    val safeSave = saveTarget.coerceIn(0L, amount.coerceAtLeast(0L))
+    val spendable = (amount - safeSave).coerceAtLeast(0L)
+    val dailySafe = spendable / d
+
+    val windowStart = now - 60 * 86_400_000L
+    val recent = history.filter { it.amount < 0 && !it.skip && it.category !in (nonHabitCats + "Bill") && it.time >= windowStart }
+    val byCat = recent.groupBy { it.category }
+
+    val scored = if (byCat.size >= 2) {
+        val totalRecent = recent.sumOf { -it.amount }.coerceAtLeast(1L)
+        val poolCats = (byCat.keys + rareCategories.filter { it in categories }).distinct()
+            .filter { it !in (nonHabitCats + "Bill") }
+        poolCats.map { cat ->
+            val list = byCat[cat].orEmpty()
+            val freqDays = list.map { it.time / 86_400_000L }.distinct().size
+            val catTotal = -list.sumOf { it.amount }
+            val isRare = cat in rareCategories
+            // Frequent daily categories get strong weight; rare categories get small 6% reserve max
+            val rawWeight = if (isRare) 0.6 else (freqDays * 2.0 + (catTotal.toDouble() / totalRecent) * 10.0).coerceAtLeast(1.0)
+            Triple(cat, rawWeight, freqDays to isRare)
+        }.sortedByDescending { it.second }.take(6)
+    } else {
+        defaultDailyStarter.map { (cat, w) ->
+            val isRare = cat in rareCategories
+            Triple(cat, if (isRare) w * 0.25 else w.toDouble(), 0 to isRare)
+        }
+    }
+
+    if (spendable <= 0L || scored.isEmpty()) {
+        return PocketPlan(amount, safeSave, spendable, d, dailySafe, emptyList())
+    }
+
+    val weightSum = scored.sumOf { it.second }.coerceAtLeast(0.01)
+    val unit = if (spendable <= 200_000L) 1_000L else 5_000L // ₹10 ya ₹50 ke multiples
+    val rawAllocs = scored.map { (cat, w, meta) ->
+        val raw = (spendable * (w / weightSum)).toLong()
+        val rounded = ((raw + unit / 2) / unit) * unit
+        Triple(cat, rounded.coerceAtLeast(if (spendable >= unit * scored.size) unit else 0L), meta)
+    }.toMutableList()
+
+    // Adjust highest-weight frequent category so sum equals spendable closely
+    val diff = spendable - rawAllocs.sumOf { it.second }
+    val adjustIdx = rawAllocs.indexOfFirst { !it.third.second }.takeIf { it >= 0 } ?: 0
+    if (rawAllocs.isNotEmpty()) {
+        val cur = rawAllocs[adjustIdx]
+        rawAllocs[adjustIdx] = cur.copy(second = (cur.second + diff).coerceAtLeast(0L))
+    }
+
+    val allocs = rawAllocs.filter { it.second > 0L }.map { (cat, alloc, meta) ->
+        PocketAllocation(cat, alloc, alloc / d, meta.first, meta.second)
+    }
+    return PocketPlan(amount, safeSave, spendable, d, dailySafe, allocs)
+}
+
+/** Ek category (e.g. Petrol) se unused budget doosri badhti category (e.g. Food) me shift karta hai. */
+fun shiftCategoryBudget(
+    limits: Map<String, Limit>,
+    fromCategory: String,
+    toCategory: String,
+    shiftAmount: Long,
+    defaultPeriod: String = "1M"
+): Map<String, Limit> {
+    if (fromCategory == toCategory || shiftAmount <= 0L) return limits
+    val fromLim = limits[fromCategory] ?: return limits
+    val moved = minOf(shiftAmount, fromLim.amount).coerceAtLeast(0L)
+    if (moved <= 0L) return limits
+    val out = limits.toMutableMap()
+    val remFrom = fromLim.amount - moved
+    if (remFrom >= 1_000L) out[fromCategory] = fromLim.copy(amount = remFrom) else out.remove(fromCategory)
+    val toLim = out[toCategory]
+    out[toCategory] = if (toLim != null) toLim.copy(amount = toLim.amount + moved) else Limit(moved, defaultPeriod)
+    return out
+}
+
+/** Jab kisi category me kharch zyada ho raha ho aur rare/doosri category me limit bachi ho to shift suggest karta hai. */
+fun suggestBudgetShifts(txs: List<Tx>, limits: Map<String, Limit>, now: Long): List<ShiftSuggestion> {
+    if (limits.size < 2) return emptyList()
+    val usage = limits.mapValues { (cat, lim) -> spentIn(txs, cat, periodStart(lim.period, now)) }
+    val needy = limits.entries
+        .map { (cat, lim) -> Triple(cat, lim.amount, usage[cat] ?: 0L) }
+        .filter { (_, lim, used) -> used * 10 >= lim * 9 }
+        .sortedByDescending { (_, lim, used) -> used - lim }
+    val donors = limits.entries
+        .map { (cat, lim) -> Triple(cat, lim.amount, usage[cat] ?: 0L) }
+        .filter { (_, lim, used) -> lim - used >= 2_000L && used * 2 <= lim }
+        .sortedByDescending { (_, lim, used) -> lim - used }
+
+    if (needy.isEmpty() || donors.isEmpty()) return emptyList()
+    val out = mutableListOf<ShiftSuggestion>()
+    for ((toCat, toLim, toUsed) in needy.take(2)) {
+        val donor = donors.firstOrNull { it.first != toCat } ?: continue
+        val avail = donor.second - donor.third
+        val need = ((toUsed - toLim).coerceAtLeast(5_000L) + 4_999L) / 5_000L * 5_000L
+        val move = minOf(need, (avail / 2_500L) * 2_500L).coerceAtLeast(minOf(2_500L, avail))
+        if (move > 0L) {
+            out += ShiftSuggestion(donor.first, toCat, move, "${donor.first} has ₹${avail / 100} unused")
+        }
+    }
+    return out
+}
+
+/** Naya paisa (e.g. ₹500+) aaya ho jo abhi ke active cycle ke baad ho, to usse fresh planning ke liye pakadta hai. */
+fun detectFreshDeposit(txs: List<Tx>, trackFrom: Long, lastPlannedDepositId: Long, now: Long, minAmount: Long = 20_000L): Tx? {
+    val recentFloor = if (trackFrom > 0L) trackFrom else now - 3 * 86_400_000L
+    return txs.filter {
+        it.id != lastPlannedDepositId &&
+            it.time >= recentFloor &&
+            it.amount >= minAmount &&
+            it.category !in listOf("Refund", "Loan")
+    }.maxByOrNull { it.time }
+}
+
+/** Active pocket cycle (start + N days) me aaj kitna safe bacha hai — pichle dino ke spend se auto-adjust hota hai. */
+fun cycleDailyPace(
+    txs: List<Tx>,
+    spendableTotal: Long,
+    cycleStart: Long,
+    totalDays: Int,
+    now: Long
+): CyclePace {
+    val d = totalDays.coerceAtLeast(1)
+    val calToday = java.util.Calendar.getInstance().apply {
+        timeInMillis = now
+        set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val calStartDay = java.util.Calendar.getInstance().apply {
+        timeInMillis = cycleStart
+        set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    val spentInCycle = spent(txs.filter { it.time >= cycleStart && it.time <= now })
+    val todaySpent = spent(txs.filter { it.time >= maxOf(calToday, cycleStart) && it.time <= now })
+    val daysElapsed = ((calToday - calStartDay) / 86_400_000L).toInt().coerceAtLeast(0)
+    val dayNumber = (daysElapsed + 1).coerceIn(1, d)
+    val remInclToday = (d - daysElapsed).coerceAtLeast(1)
+
+    val spentBeforeToday = (spentInCycle - todaySpent).coerceAtLeast(0L)
+    val poolAtStartOfToday = (spendableTotal - spentBeforeToday).coerceAtLeast(0L)
+    val dailyLimitToday = poolAtStartOfToday / remInclToday
+    val remainingTotal = (spendableTotal - spentInCycle).coerceAtLeast(0L)
+    val leftToday = dailyLimitToday - todaySpent
+    return CyclePace(
+        totalSpendable = spendableTotal,
+        spentInCycle = spentInCycle,
+        todaySpent = todaySpent,
+        remainingTotal = remainingTotal,
+        dailyLimitToday = dailyLimitToday,
+        leftToday = leftToday,
+        dayNumber = dayNumber,
+        totalDays = d,
+        daysLeft = (remInclToday - 1).coerceAtLeast(0)
+    )
+}

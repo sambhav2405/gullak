@@ -38,7 +38,12 @@ class App(
     val weekLimit: Long = 0, val limits: Map<String, Limit> = emptyMap(), val setLimit: (String, Limit?) -> Unit = { _, _ -> },
     val trackFrom: Long = 0L, val extraBudget: Long = 0L, val addExtraBudget: (Long) -> Unit = {},
     val saveTarget: Long = 0L, val saveDays: Int = 0, val savePool: Long = 0L, val setSavings: (Long, Int, Long) -> Unit = { _, _, _ -> },
-    val guessOld: () -> Unit = {}
+    val guessOld: () -> Unit = {},
+    val pocketAmount: Long = 0L, val pocketDays: Int = 0, val pocketStart: Long = 0L, val pocketSave: Long = 0L,
+    val rareCats: Set<String> = emptySet(), val lastPlannedDepositId: Long = 0L,
+    val applyPocketPlan: (PocketPlan, Long, Long, Set<String>) -> Unit = { _, _, _, _ -> },
+    val shiftBudget: (String, String, Long) -> Unit = { _, _, _ -> },
+    val dismissDepositBanner: (Long) -> Unit = {}
 ) {
     val effectiveBudget: Long get() = if (budget > 0) budget + extraBudget else 0L
     /** UPI id का रखा हुआ नाम, न हो तो id ही */
@@ -173,17 +178,22 @@ fun Home(app: App) {
         else -> null
     }
 
+    var showGuide by remember { mutableStateOf(false) }
+
     Row(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             T("Gullak", 24, color = t.onBg, bold = true)
-            T(if (app.trackFrom > 0) "Fresh since ${fmt("d MMM", app.trackFrom)}" else "Kharcha hisab", 12, color = t.onBg.copy(0.75f))
+            T(if (app.trackFrom > 0) "Fresh since ${fmt("d MMM", app.trackFrom)}" else "Daily kharcha & pocket coach", 12, color = t.onBg.copy(0.75f))
         }
+        Chip("Guide ?", false) { showGuide = true }
+        Spacer(Modifier.width(6.dp))
         IconPuff("eye", if (app.hidden) "Show amounts" else "Hide amounts", app.toggleHidden)
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
         IconPuff("find", "Search") { app.go("list") }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
         IconPuff("gear", "Settings") { app.go("settings") }
     }
+    if (showGuide) MenuGuideDialog { showGuide = false }
 
     Puff(Modifier.fillMaxWidth(), color = t.hero, padding = PaddingValues(20.dp, 16.dp)) {
         Column {
@@ -205,6 +215,7 @@ fun Home(app: App) {
         Cta("+ Cash / Udhaar", t.card, Modifier.weight(1f)) { app.go("cash") }
     }
 
+    DailyPocketCard(app)
     AutopilotCard(app)
 
     if (effBudget > 0) Puff(Modifier.fillMaxWidth().padding(top = 12.dp), onClick = { app.go("stats") }, padding = PaddingValues(16.dp, 12.dp)) {
@@ -614,6 +625,7 @@ fun Rules(app: App) {
     var error by remember { mutableStateOf("") }
     var picking by remember { mutableStateOf(false) }
     Heading("Auto-name rules")
+    T("Ek hi shop/rakam 2–3 baar tag karo to rule khud banta hai, ya neeche manually set karein.", 12, Modifier.padding(bottom = 10.dp), color = t.dim)
     app.rules.forEach { r ->
         Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp), padding = PaddingValues(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

@@ -162,8 +162,17 @@ object Alerts {
         val saveDays = prefs.getInt("saveDays", 0)
         val savePoolPref = prefs.getLong("savePool", 0L)
 
+        val pocketAmount = prefs.getLong("pocketAmount", 0L)
+        val pocketDays = prefs.getInt("pocketDays", 0)
+        val pocketStart = prefs.getLong("pocketStart", 0L)
+        val pocketSave = prefs.getLong("pocketSave", 0L)
+
         val cal = java.util.Calendar.getInstance().apply { timeInMillis = now }
         val dailyInfo = when {
+            pocketAmount > 0 && pocketDays > 0 && pocketStart > 0 -> {
+                val p = cycleDailyPace(txs, (pocketAmount - pocketSave).coerceAtLeast(0L), pocketStart, pocketDays, now)
+                "Safe today ${money(p.dailyLimitToday)} (${money(p.leftToday.coerceAtLeast(0L))} left • Day ${p.dayNumber}/${p.totalDays})"
+            }
             saveDays > 0 -> {
                 val pool = if (savePoolPref > 0) savePoolPref else balSum
                 val p = savingsPlan(pool, saveTarget, saveDays, todaySpent)

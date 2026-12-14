@@ -61,7 +61,19 @@ class KharchaWidget : AppWidgetProvider() {
             var rightSub = "Tap to plan"
             var barProgress = 0
 
+            val pocketAmount = prefs.getLong("pocketAmount", 0L)
+            val pocketDays = prefs.getInt("pocketDays", 0)
+            val pocketStart = prefs.getLong("pocketStart", 0L)
+            val pocketSave = prefs.getLong("pocketSave", 0L)
+
             when {
+                pocketAmount > 0 && pocketDays > 0 && pocketStart > 0 -> {
+                    val p = cycleDailyPace(txs, (pocketAmount - pocketSave).coerceAtLeast(0L), pocketStart, pocketDays, now)
+                    rightLabel = "Safe today (D${p.dayNumber}/${p.totalDays})"
+                    rightVal = show(p.dailyLimitToday)
+                    rightSub = if (p.leftToday >= 0) "Left ${show(p.leftToday)}" else "Over ${show(-p.leftToday)}"
+                    barProgress = if (p.dailyLimitToday > 0) ((todaySpent * 100 / p.dailyLimitToday).toInt().coerceIn(0, 100)) else 0
+                }
                 saveDays > 0 -> {
                     val pool = if (savePoolPref > 0) savePoolPref else balSum
                     val p = savingsPlan(pool, saveTarget, saveDays, todaySpent)

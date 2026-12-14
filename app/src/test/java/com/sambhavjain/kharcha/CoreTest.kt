@@ -1016,4 +1016,58 @@ class CoreTest {
         assertTrue(brief.contains("Evening"))
         assertTrue(brief.contains("Chai"))
     }
+
+    @Test fun pocketAllocationShiftingAndCyclePace() {
+        val c = java.util.Calendar.getInstance()
+        c.set(2026, java.util.Calendar.DECEMBER, 10, 12, 0, 0)
+        val now = c.timeInMillis
+        val day = 86_400_000L
+
+        val history = listOf(
+            Tx(1, now - 6 * day, -2000L, "8612", note = "chai", category = "Chai"),
+            Tx(2, now - 5 * day, -2000L, "8612", note = "chai", category = "Chai"),
+            Tx(3, now - 4 * day, -6000L, "8612", note = "khana", category = "Food"),
+            Tx(4, now - 3 * day, -5000L, "8612", note = "nashta", category = "Nashta"),
+            Tx(5, now - 2 * day, -2000L, "8612", note = "chai", category = "Chai"),
+            Tx(6, now - 20 * day, -20000L, "8612", note = "petrol", category = "Petrol") // rare 1x
+        )
+        val rares = detectRareCategories(history, Store.builtIn, now)
+        assertTrue("Petrol" in rares)
+
+        // ₹500 arrived -> allocate across 10 days, keeping Petrol allocation small
+        val plan = allocatePocketPlan(50_000L, 0L, 10, history, Store.builtIn, rares, now)
+        assertEquals(5_000L, plan.dailySafe) // ₹50/day
+        assertEquals(50_000L, plan.allocations.sumOf { it.allocated })
+        val petrolAlloc = plan.allocations.firstOrNull { it.category == "Petrol" }?.allocated ?: 0L
+        val chaiAlloc = plan.allocations.first { it.category == "Chai" }.allocated
+        assertTrue(petrolAlloc < chaiAlloc)
+
+        // Shift ₹50 from Shopping/Petrol to Food when Food spikes
+        val initialLimits = mapOf("Petrol" to Limit(10_000L, "1W"), "Food" to Limit(20_000L, "1W"))
+        val shifted = shiftCategoryBudget(initialLimits, "Petrol", "Food", 5_000L)
+        assertEquals(5_000L, shifted["Petrol"]!!.amount)
+        assertEquals(25_000L, shifted["Food"]!!.amount)
+
+        // Suggest shifts when Food crossed limit while Petrol untouched
+        val currentMonthTxs = listOf(
+            Tx(10, now - 1 * day, -22_000L, "8612", note = "lunch", category = "Food")
+        )
+        val shifts = suggestBudgetShifts(currentMonthTxs, initialLimits, now)
+        assertTrue(shifts.any { it.fromCategory == "Petrol" && it.toCategory == "Food" })
+
+        // Dynamic daily pace adjusts when yesterday spent less than ₹50
+        val cycleTxs = listOf(
+            Tx(20, now - day, -3_000L, "8612", note = "chai", category = "Chai"), // spent ₹30 on Day 1
+            Tx(21, now, -1_000L, "8612", note = "chai", category = "Chai")        // spent ₹10 today (Day 2)
+        )
+        val pace = cycleDailyPace(cycleTxs, 50_000L, now - day, 10, now)
+        assertEquals(2, pace.dayNumber)
+        assertEquals((50_000L - 3_000L) / 9, pace.dailyLimitToday) // ₹52.22/day left for remaining 9 days
+        assertEquals(pace.dailyLimitToday - 1_000L, pace.leftToday)
+
+        // Fresh deposit detection (₹500 credit)
+        val depTx = Tx(30, now, 50_000L, "8612", party = "Dad", category = "Income")
+        assertEquals(30L, detectFreshDeposit(listOf(depTx), now - 3600_000L, 0L, now)?.id)
+        assertNull(detectFreshDeposit(listOf(depTx), now - 3600_000L, 30L, now))
+    }
 }

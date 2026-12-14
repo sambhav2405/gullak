@@ -301,6 +301,16 @@ class MainActivity : FragmentActivity() {
         var payGuardOn by remember { mutableStateOf(prefs.getBoolean("payGuard", true)) }
         var smsFloor by remember { mutableLongStateOf(prefs.getLong("smsFloor", 0L)) }
         var retentionDays by remember { mutableIntStateOf(prefs.getInt("retentionDays", 0)) }
+        var pocketAmount by remember { mutableLongStateOf(prefs.getLong("pocketAmount", 0L)) }
+        var pocketDays by remember { mutableIntStateOf(prefs.getInt("pocketDays", 0)) }
+        var pocketStart by remember { mutableLongStateOf(prefs.getLong("pocketStart", 0L)) }
+        var pocketSave by remember { mutableLongStateOf(prefs.getLong("pocketSave", 0L)) }
+        var lastPlannedDepositId by remember { mutableLongStateOf(prefs.getLong("lastPlannedDepositId", 0L)) }
+        var rareCats by remember {
+            mutableStateOf(
+                prefs.getString("rareCats", "Petrol,Shopping")!!.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            )
+        }
         var showTour by rememberSaveable { mutableStateOf(!prefs.getBoolean("tourDone", false)) }
         var hidden by remember { mutableStateOf(prefs.getBoolean("hidden", false)) }
         var alerts by remember { mutableStateOf(Alerts.alertLevels(this)) }
@@ -357,7 +367,61 @@ class MainActivity : FragmentActivity() {
                 KharchaWidget.updateAll(this@MainActivity)
                 Toast.makeText(this@MainActivity, "Savings & safe daily plan saved", Toast.LENGTH_SHORT).show()
             },
-            guessOld = { guessUnnamed() }
+            guessOld = { guessUnnamed() },
+            pocketAmount = pocketAmount,
+            pocketDays = pocketDays,
+            pocketStart = pocketStart,
+            pocketSave = pocketSave,
+            rareCats = rareCats,
+            lastPlannedDepositId = lastPlannedDepositId,
+            applyPocketPlan = { plan, startTime, depositId, rares ->
+                val periodKey = when {
+                    plan.days <= 10 -> "1W"
+                    plan.days <= 18 -> "15D"
+                    else -> "1M"
+                }
+                val newLimits = plan.allocations.associate { it.category to Limit(it.allocated, periodKey) }
+                trackFrom = startTime
+                pocketAmount = plan.amount
+                pocketDays = plan.days
+                pocketStart = startTime
+                pocketSave = plan.saveTarget
+                rareCats = rares
+                budget = plan.spendable
+                saveTarget = plan.saveTarget
+                saveDays = plan.days
+                savePool = plan.amount
+                limits = newLimits
+                if (depositId > 0L) lastPlannedDepositId = depositId
+                prefs.edit()
+                    .putLong("trackFrom", startTime)
+                    .putLong("pocketAmount", plan.amount)
+                    .putInt("pocketDays", plan.days)
+                    .putLong("pocketStart", startTime)
+                    .putLong("pocketSave", plan.saveTarget)
+                    .putString("rareCats", rares.joinToString(","))
+                    .putLong("budget", plan.spendable)
+                    .putLong("saveTarget", plan.saveTarget)
+                    .putInt("saveDays", plan.days)
+                    .putLong("savePool", plan.amount)
+                    .putString("limits", writeLimits(newLimits))
+                    .putLong("lastPlannedDepositId", lastPlannedDepositId)
+                    .apply()
+                KharchaWidget.updateAll(this@MainActivity)
+                Thread { Alerts.checkBudget(this@MainActivity) }.start()
+                Toast.makeText(this@MainActivity, "Started! Safe limit: ${money(plan.dailySafe)}/day for ${plan.days} days", Toast.LENGTH_LONG).show()
+            },
+            shiftBudget = { fromCat, toCat, amt ->
+                val updated = shiftCategoryBudget(limits, fromCat, toCat, amt)
+                limits = updated
+                prefs.edit().putString("limits", writeLimits(updated)).apply()
+                Thread { Alerts.checkBudget(this@MainActivity) }.start()
+                Toast.makeText(this@MainActivity, "Shifted ${money(amt)} from $fromCat → $toCat", Toast.LENGTH_SHORT).show()
+            },
+            dismissDepositBanner = { depId ->
+                lastPlannedDepositId = depId
+                prefs.edit().putLong("lastPlannedDepositId", depId).apply()
+            }
         )
 
         BackHandler(tab != "home" || showTour) {
