@@ -140,7 +140,15 @@ private fun Stat(label: String, value: String, color: Color, modifier: Modifier)
 
 @Composable
 private fun IconPuff(icon: String, label: String, onClick: () -> Unit) =
-    Puff(Modifier.semantics { contentDescription = label }, radius = 14.dp, onClick = onClick, padding = PaddingValues(11.dp)) { Ico(icon, LocalTheme.current.ink, 21.dp) }
+    Puff(Modifier.size(43.dp).semantics { contentDescription = label }, radius = 14.dp, onClick = onClick, padding = PaddingValues(0.dp)) {
+        Box(Modifier.align(Alignment.Center)) { Ico(icon, LocalTheme.current.ink, 20.dp) }
+    }
+
+@Composable
+private fun TextIconPuff(text: String, label: String, onClick: () -> Unit) =
+    Puff(Modifier.size(43.dp).semantics { contentDescription = label }, radius = 14.dp, onClick = onClick, padding = PaddingValues(0.dp)) {
+        T(text, 16, Modifier.align(Alignment.Center), bold = true, center = true)
+    }
 
 @Composable
 private fun Meter(fraction: Float, color: Color, track: Color) =
@@ -164,20 +172,6 @@ fun Home(app: App) {
     val effBudget = app.effectiveBudget
     fun show(p: Long) = if (app.hidden) "₹ ••••" else money(p)
 
-    val cal = Calendar.getInstance().apply { timeInMillis = now }
-    val dailyText = when {
-        app.saveDays > 0 -> {
-            val pool = if (app.savePool > 0) app.savePool else balSum
-            val p = savingsPlan(pool, app.saveTarget, app.saveDays, today)
-            "Safe today ${show(p.leftToday)} / ${show(p.safePerDay)}"
-        }
-        effBudget > 0 -> {
-            val f = forecast(spent, effBudget, cal.get(Calendar.DAY_OF_MONTH), cal.getActualMaximum(Calendar.DAY_OF_MONTH))
-            "Safe/day ${show(f.perDay ?: 0L)}"
-        }
-        else -> null
-    }
-
     var showGuide by remember { mutableStateOf(false) }
 
     Row(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -185,13 +179,11 @@ fun Home(app: App) {
             T("Gullak", 24, color = t.onBg, bold = true)
             T(if (app.trackFrom > 0) "Fresh since ${fmt("d MMM", app.trackFrom)}" else "Daily kharcha & pocket coach", 12, color = t.onBg.copy(0.75f))
         }
-        Chip("Guide ?", false) { showGuide = true }
-        Spacer(Modifier.width(6.dp))
-        IconPuff("eye", if (app.hidden) "Show amounts" else "Hide amounts", app.toggleHidden)
-        Spacer(Modifier.width(6.dp))
-        IconPuff("find", "Search") { app.go("list") }
-        Spacer(Modifier.width(6.dp))
-        IconPuff("gear", "Settings") { app.go("settings") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconPuff("eye", if (app.hidden) "Show amounts" else "Hide amounts", app.toggleHidden)
+            TextIconPuff("?", "Menu guide") { showGuide = true }
+            IconPuff("gear", "Settings") { app.go("settings") }
+        }
     }
     if (showGuide) MenuGuideDialog { showGuide = false }
 
@@ -200,33 +192,19 @@ fun Home(app: App) {
             T(if (bal.isEmpty()) "Spent today" else "Total balance", 13, color = t.onHero.copy(0.9f))
             T(show(if (bal.isEmpty()) today else balSum), 40, color = t.onHero, bold = true, lines = 1)
             T(
-                buildString {
-                    if (bal.size > 1) append(bal.entries.joinToString("  ") { "••${it.key} ${show(it.value)}" })
-                    else append("Today ${show(today)}  •  Month ${show(spent)}")
-                    if (dailyText != null) append("  •  $dailyText")
-                },
+                if (bal.size > 1) bal.entries.joinToString("  ") { "••${it.key} ${show(it.value)}" }
+                else "Today ${show(today)}  •  Month ${show(spent)}",
                 12, color = t.onHero
             )
         }
     }
 
-    Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.spacedBy(10.dp)) {
-        Cta("Scan QR & pay", t.mint, Modifier.weight(1f)) { app.go("scan") }
-        Cta("+ Cash / Udhaar", t.card, Modifier.weight(1f)) { app.go("cash") }
+    BtnRow(Modifier.padding(top = 12.dp)) {
+        Cta("Scan QR & pay", t.mint, Modifier.weight(1f).fillMaxHeight()) { app.go("scan") }
+        Cta("+ Cash / Udhaar", t.card, Modifier.weight(1f).fillMaxHeight()) { app.go("cash") }
     }
 
-    DailyPocketCard(app)
-    AutopilotCard(app)
-
-    if (effBudget > 0) Puff(Modifier.fillMaxWidth().padding(top = 12.dp), onClick = { app.go("stats") }, padding = PaddingValues(16.dp, 12.dp)) {
-        Column {
-            Row(Modifier.padding(bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                T(if (app.extraBudget > 0) "Pocket budget (+${show(app.extraBudget)})" else "Monthly budget", 13, Modifier.weight(1f), bold = true)
-                T(if (spent > effBudget) "${show(spent - effBudget)} over" else "${show(effBudget - spent)} left", 13, color = if (spent > effBudget) t.accent else t.dim, bold = true)
-            }
-            Meter(spent.toFloat() / effBudget, if (spent > effBudget) t.accent else t.hero, t.ink.copy(0.1f))
-        }
-    }
+    HomeCoachCard(app)
 
     // एक बार में सिर्फ़ सबसे ज़रूरी alert (Home पर भीड़ न लगे)
     val unnamed = app.txs.count { it.time >= app.trackFrom && it.open }
@@ -265,6 +243,7 @@ fun Home(app: App) {
             Viz.TREEMAP -> Treemap(cats, pick)
             Viz.TOWERS -> Puff(Modifier.fillMaxWidth()) { Towers(week(app.txs)) }
             Viz.CLOCK -> {
+                val cal = Calendar.getInstance()
                 val days = LongArray(cal.getActualMaximum(Calendar.DAY_OF_MONTH))
                 spends(month).forEach { x -> val d = Calendar.getInstance().apply { timeInMillis = x.time }.get(Calendar.DAY_OF_MONTH) - 1; if (d in days.indices) days[d] -= x.amount }
                 MonthClock(days.toList(), cal.get(Calendar.DAY_OF_MONTH) - 1, show(spent))
@@ -285,21 +264,40 @@ fun Home(app: App) {
 fun History(app: App) {
     val t = LocalTheme.current
     var q by rememberSaveable { mutableStateOf(app.find) }
-    val found = remember(q, app.txs, app.names) {
-        if (q == "?") app.txs.filter { it.open }
-        else q.replace(Regex("(?<=\\d),(?=\\d)"), "").trim().split(' ').filter { it.isNotEmpty() }.let { words ->
-            app.txs.filter { x ->
+    var chip by rememberSaveable { mutableStateOf(if (app.find == "?") "Unnamed" else "All") }
+    val unnamedCount = remember(app.txs) { app.txs.count { it.open } }
+    val found = remember(q, chip, app.txs, app.names) {
+        val base = when (chip) {
+            "Unnamed" -> app.txs.filter { it.open }
+            "Cash" -> app.txs.filter { it.account.isEmpty() }
+            "Credits" -> app.txs.filter { it.amount > 0 }
+            else -> app.txs
+        }
+        val cleanQ = if (q == "?") "" else q
+        if (cleanQ.isBlank()) base
+        else cleanQ.replace(Regex("(?<=\\d),(?=\\d)"), "").trim().split(' ').filter { it.isNotEmpty() }.let { words ->
+            base.filter { x ->
                 val hay = "${x.note} ${x.category} ${x.party} ${app.who(x.party)} ${if (x.account.isEmpty()) "cash" else "••" + x.account} ${Math.abs(x.amount) / 100} ${if (x.amount > 0) "received" else "paid"} ${fmt("d MMMM yyyy", x.time)}"
                 words.all { hay.contains(it, true) }
             }
         }
     }
     Heading("History")
-    Field(q, { q = it; app.find = it }, "Search: chole bhature, chai, October")
+    Field(if (q == "?") "" else q, { q = it; app.find = it; if (chip == "Unnamed" && it.isNotEmpty()) chip = "All" }, "Search: chole bhature, chai, October")
+    val unnamedLabel = if (unnamedCount > 0) "Unnamed ($unnamedCount)" else "Unnamed"
+    val chips = listOf("All" to "All", "Unnamed" to unnamedLabel, "Cash" to "Cash", "Credits" to "Credits")
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 6.dp), Arrangement.spacedBy(8.dp)) {
+        chips.forEach { (key, label) ->
+            Chip(label, chip == key) {
+                chip = key
+                if (key != "Unnamed" && q == "?") { q = ""; app.find = "" }
+            }
+        }
+    }
     T("${found.size} payments, spent ${money(total(found))}", 13, Modifier.padding(start = 4.dp, bottom = 10.dp), color = t.onBg)
     LazyColumn(Modifier.fillMaxSize()) {
         items(found, key = { it.id }) { TxRow(app, it) }
-        if (found.isEmpty()) item { Puff(Modifier.fillMaxWidth()) { T("Nothing found. Try another word.") } }
+        if (found.isEmpty()) item { Puff(Modifier.fillMaxWidth()) { T("Nothing found. Try another word or filter.") } }
         item { Spacer(Modifier.height(110.dp)) }
     }
 }
@@ -322,11 +320,11 @@ private fun Group(title: String, sub: String, amount: Long, share: Float, icon: 
 }
 
 @Composable
-fun Stats(app: App) {
+fun Stats(app: App, initialSubTab: String = "Overview") {
     val t = LocalTheme.current
     val context = LocalContext.current
     val now = System.currentTimeMillis()
-    var subTab by rememberSaveable { mutableStateOf("Summary") }
+    var subTab by rememberSaveable(initialSubTab) { mutableStateOf(initialSubTab) }
     var period by rememberSaveable { mutableStateOf(if (app.trackFrom > 0) "Since start" else "Month") }
     var view by rememberSaveable { mutableStateOf("Category") }
     var from by rememberSaveable { mutableLongStateOf(shift(startOfDay(now), Calendar.DATE, -6)) }
@@ -334,14 +332,14 @@ fun Stats(app: App) {
     val green = if (t.dark) t.mint else Color(0xFF0E7C58)
 
     Heading("Insights & Plan")
-    ChipRow(listOf("Summary", "Autopilot", "Date & Hisab", "Save & Bills"), subTab) { subTab = it }
+    ChipRow(listOf("Overview", "Plan & AI", "Hisab & Bills"), subTab) { subTab = it }
     Spacer(Modifier.height(6.dp))
 
     fun open(word: String) { app.find = word; app.go("list") }
 
-    if (subTab == "Autopilot") {
+    if (subTab == "Plan & AI") {
         AutopilotScreen(app, showHeader = false)
-    } else if (subTab == "Summary") {
+    } else if (subTab == "Overview") {
         val periodOptions = buildList {
             if (app.trackFrom > 0) add("Since start")
             addAll(listOf("7 days", "Month", "Year"))
@@ -378,29 +376,46 @@ fun Stats(app: App) {
         }
         val days = ((minOf(end, now) - start) / 86_400_000L + 1).coerceAtLeast(1)
         val biggest = spends(inside).maxOfOrNull { -it.amount } ?: 0
-        Row(Modifier.padding(top = 12.dp), Arrangement.spacedBy(10.dp)) {
-            Stat("Per day", money(spent / days / 100 * 100), t.mint, Modifier.weight(1f))
-            Stat("Biggest", money(biggest), t.butter, Modifier.weight(1f))
+        Row(Modifier.padding(top = 12.dp).height(IntrinsicSize.Max), Arrangement.spacedBy(10.dp)) {
+            Stat("Per day", money(spent / days / 100 * 100), t.mint, Modifier.weight(1f).fillMaxHeight())
+            Stat("Biggest", money(biggest), t.butter, Modifier.weight(1f).fillMaxHeight())
         }
 
-        Heading("Where it went")
-        ChipRow(listOf("Category", "Paid to"), view) { view = it }
+        SavingsSection(app)
+        TimeOfDayCard(app)
+
+        Heading("Breakdown")
+        ChipRow(listOf("Category", "Paid to", "Account"), view) { view = it }
         val cats = byCategory(inside)
-        if (view == "Category") {
-            if (cats.isEmpty()) Puff(Modifier.fillMaxWidth()) { T("No spending in this period.") }
-            else {
-                val top = cats.first().second.coerceAtLeast(1)
-                cats.forEach { (name, v) -> Group(name, "", v, v.toFloat() / top, name) { open(name) } }
+        when (view) {
+            "Category" -> {
+                if (cats.isEmpty()) Puff(Modifier.fillMaxWidth()) { T("No spending in this period.") }
+                else {
+                    val top = cats.first().second.coerceAtLeast(1)
+                    cats.forEach { (name, v) -> Group(name, "", v, v.toFloat() / top, name) { open(name) } }
+                }
             }
-        } else {
-            val groups = spends(inside).filter { it.party.isNotEmpty() }.groupBy { it.party }.map { it.key to it.value }.sortedByDescending { total(it.second) }
-            val top = groups.firstOrNull()?.let { total(it.second) }?.coerceAtLeast(1) ?: 1
-            if (groups.isEmpty()) Puff(Modifier.fillMaxWidth()) { T("No UPI recipients in this period.") }
-            groups.take(30).forEach { (party, list) ->
-                Group(app.who(party), "${list.size} payments", total(list), total(list).toFloat() / top, list.first().category) { open(party) }
+            "Paid to" -> {
+                val groups = spends(inside).filter { it.party.isNotEmpty() }.groupBy { it.party }.map { it.key to it.value }.sortedByDescending { total(it.second) }
+                val top = groups.firstOrNull()?.let { total(it.second) }?.coerceAtLeast(1) ?: 1
+                if (groups.isEmpty()) Puff(Modifier.fillMaxWidth()) { T("No UPI recipients in this period.") }
+                groups.take(30).forEach { (party, list) ->
+                    Group(app.who(party), "${list.size} payments", total(list), total(list).toFloat() / top, list.first().category) { open(party) }
+                }
+            }
+            else -> {
+                val groups = inside.groupBy { it.account }.toList().sortedByDescending { total(it.second) }
+                val top = groups.firstOrNull()?.let { total(it.second) }?.coerceAtLeast(1) ?: 1
+                if (groups.isEmpty()) Puff(Modifier.fillMaxWidth()) { T("No payments in this period.") }
+                groups.forEach { (account, list) ->
+                    val name = if (account.isEmpty()) "Cash" else "Account ••$account"
+                    Group(name, "${list.size} payments, received ${money(list.filter { it.amount > 0 }.sumOf { it.amount })}", total(list), total(list).toFloat() / top, "Income") {
+                        open(if (account.isEmpty()) "cash" else "••$account")
+                    }
+                }
             }
         }
-    } else if (subTab == "Date & Hisab") {
+    } else {
         val lastBig = remember(app.txs) { app.txs.firstOrNull { it.amount >= 100_000L } }
         var rangeMode by rememberSaveable { mutableStateOf(if (lastBig != null) "Deposit" else "Custom") }
         val accounts = remember(app.txs) { app.txs.map { it.account }.filter { it.isNotEmpty() }.distinct() }
@@ -413,14 +428,14 @@ fun Stats(app: App) {
         ChipRow(presets, if (rangeMode in presets) rangeMode else "Custom") { rangeMode = it }
         if (accounts.size > 1) ChipRow(listOf("All") + accounts, pickedAcc.ifEmpty { "All" }) { pickedAcc = if (it == "All") "" else it }
 
-        if (rangeMode == "Custom") Row(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(10.dp)) {
+        if (rangeMode == "Custom") BtnRow(Modifier.padding(bottom = 8.dp)) {
             fun choose(v: Long, set: (Long) -> Unit) {
                 val c = Calendar.getInstance().apply { timeInMillis = v }
                 DatePickerDialog(context, { _, y, m, d -> set(startOfDay(Calendar.getInstance().apply { set(y, m, d) }.timeInMillis)) },
                     c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show()
             }
-            Chip("From " + fmt("d MMM yy", from), false) { choose(from) { from = it; if (to < it) to = it } }
-            Chip("To " + fmt("d MMM yy", to), false) { choose(to) { to = it; if (from > it) from = it } }
+            Cta("From " + fmt("d MMM yy", from), t.card, Modifier.weight(1f).fillMaxHeight()) { choose(from) { from = it; if (to < it) to = it } }
+            Cta("To " + fmt("d MMM yy", to), t.card, Modifier.weight(1f).fillMaxHeight()) { choose(to) { to = it; if (from > it) from = it } }
         }
 
         val (rStart, rEnd) = when (rangeMode) {
@@ -452,112 +467,41 @@ fun Stats(app: App) {
                 if (lastBig != null) Cta("Open live Hisab / Exclude entries", t.butter, Modifier.fillMaxWidth().padding(top = 10.dp)) { app.go("trail:${lastBig.id}") }
             }
         }
+
+        Heading("Bills & Udhaar")
+        BtnRow {
+            Cta("Recurring Bills", t.butter, Modifier.weight(1f).fillMaxHeight()) { app.go("recurring") }
+            Cta("Udhaar / Split", t.mint, Modifier.weight(1f).fillMaxHeight()) { app.go("udhaar") }
+        }
+
         Heading("Category in this range")
         if (rep.categories.isEmpty()) Puff(Modifier.fillMaxWidth()) { T("No spending in this date range.") }
         else {
             val top = rep.categories.first().amount.coerceAtLeast(1)
             rep.categories.forEach { c -> Group(c.category, "${c.count} payments", c.amount, c.amount.toFloat() / top, c.category) { open(c.category) } }
         }
-    } else {
-        // Save & Bills tab: Savings Runway Planner, Monthly + Extra Pocket Money, Udhaar & Recurring
-        val balSum = remember(app.txs) { balances(app.txs).values.sum() }
-        val today = total(app.txs.filter { it.time >= maxOf(startOfDay(now), app.trackFrom) })
-        var poolTxt by remember(app.savePool, balSum) { mutableStateOf(((if (app.savePool > 0) app.savePool else balSum) / 100).takeIf { it > 0 }?.toString().orEmpty()) }
-        var targetTxt by remember(app.saveTarget) { mutableStateOf((app.saveTarget / 100).takeIf { it > 0 }?.toString().orEmpty()) }
-        var daysTxt by remember(app.saveDays) { mutableStateOf(if (app.saveDays > 0) app.saveDays.toString() else "15") }
-        var extraDlg by remember { mutableStateOf(false) }
-
-        val livePool = (poolTxt.toLongOrNull() ?: 0L) * 100
-        val liveTarget = (targetTxt.toLongOrNull() ?: 0L) * 100
-        val liveDays = (daysTxt.toIntOrNull() ?: 0).coerceAtLeast(1)
-        val plan = savingsPlan(livePool, liveTarget, liveDays, today)
-
-        Heading("Savings & Safe Daily Spend")
-        Puff(Modifier.fillMaxWidth(), color = t.mint, padding = PaddingValues(16.dp)) {
-            val ink = onColor(t.mint)
-            Column {
-                T("Roz kitna kharch karein / kitna bachayein", 15, color = ink, bold = true)
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
-                    Stat("Safe / day", money(plan.safePerDay), t.card, Modifier.weight(1f))
-                    Stat("Left today", money(plan.leftToday), t.butter, Modifier.weight(1f))
-                }
-                if (liveTarget > 0) T("Roz ki bachat target: ${money(plan.savePerDay)}/day (${money(liveTarget)} in ${plan.days}d)", 12, Modifier.padding(top = 8.dp), color = ink, bold = true)
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Puff(Modifier.fillMaxWidth()) {
-            Column {
-                Field(poolTxt, { poolTxt = it.filter(Char::isDigit).take(8) }, "Available balance in ₹ (e.g. 2500)", number = true)
-                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                    Field(targetTxt, { targetTxt = it.filter(Char::isDigit).take(7) }, "Save target ₹ (e.g. 500)", number = true, modifier = Modifier.weight(1.3f))
-                    Field(daysTxt, { daysTxt = it.filter(Char::isDigit).take(3) }, "Days (e.g. 18)", number = true, modifier = Modifier.weight(1f))
-                }
-                Cta("Save daily plan", modifier = Modifier.fillMaxWidth()) {
-                    app.setSavings(liveTarget, daysTxt.toIntOrNull()?.coerceIn(1, 365) ?: 15, livePool)
-                }
-            }
-        }
-
-        Heading("Budget + Extra Money")
-        Puff(Modifier.fillMaxWidth()) {
-            Column {
-                val baseB = app.budget
-                val extraB = app.extraBudget
-                T(
-                    if (baseB > 0) "Monthly: ${money(baseB)} + Extra: ${money(extraB)} = ${money(app.effectiveBudget)}"
-                    else "Monthly budget off — set in Settings (e.g. ₹2,000)",
-                    14, bold = true
-                )
-                T("Movie/special ka alag paisa mile to '+ Extra' me jodein, ya payment par 'Separate money' dabaein.", 12, Modifier.padding(top = 4.dp), color = t.dim)
-                Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
-                    Cta("+ Add extra (Movie/Gift)", t.butter, Modifier.weight(1f)) { extraDlg = true }
-                    if (extraB > 0) Cta("Reset", t.card) { app.addExtraBudget(-extraB) }
-                }
-            }
-        }
-
-        if (extraDlg) {
-            var amt by remember { mutableStateOf("") }
-            Dialog({ extraDlg = false }) {
-                Puff(Modifier.fillMaxWidth(), color = t.card, padding = PaddingValues(20.dp)) {
-                    Column {
-                        T("Add extra budget this month", 17, bold = true)
-                        T("e.g. ₹500 ghar se movie ke liye mile", 12, Modifier.padding(bottom = 8.dp), color = t.dim)
-                        Field(amt, { amt = it.filter(Char::isDigit).take(6) }, "Amount in ₹", number = true)
-                        Cta("Add to this month", modifier = Modifier.fillMaxWidth()) {
-                            val p = (amt.toLongOrNull() ?: 0L) * 100
-                            if (p > 0) app.addExtraBudget(p)
-                            extraDlg = false
-                        }
-                    }
-                }
-            }
-        }
-
-        Row(Modifier.fillMaxWidth().padding(top = 14.dp), Arrangement.spacedBy(10.dp)) {
-            Puff(Modifier.weight(1f), color = t.mint, onClick = { app.go("udhaar") }, padding = PaddingValues(14.dp, 12.dp)) {
-                val ink = onColor(t.mint)
-                Column { T("Udhaar / Split", 14, color = ink, bold = true); T("Add / settle friend", 11, color = ink.copy(0.75f)) }
-            }
-            Puff(Modifier.weight(1f), color = t.butter, onClick = { app.go("recurring") }, padding = PaddingValues(14.dp, 12.dp)) {
-                val ink = onColor(t.butter)
-                Column { T("Recurring bills", 14, color = ink, bold = true); T("₹600+ monthly", 11, color = ink.copy(0.75f)) }
-            }
-        }
-        SavingsSection(app)
     }
 }
 
 @Composable
 fun Cash(app: App) {
     val t = LocalTheme.current
+    var mode by rememberSaveable { mutableStateOf("Spent") }
     var amount by rememberSaveable { mutableStateOf("") }
     var note by rememberSaveable { mutableStateOf("") }
     var cat by rememberSaveable { mutableStateOf("Chai") }
-    var income by rememberSaveable { mutableStateOf(false) }
-    Heading("Add cash")
-    ChipRow(listOf("Spent", "Received"), if (income) "Received" else "Spent") { income = it == "Received" }
+    val income = mode == "Received"
+
+    Heading("Cash & Udhaar")
+    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), Arrangement.spacedBy(8.dp)) {
+        listOf("Spent", "Received", "Udhaar").forEach { m ->
+            Chip(m, mode == m, Modifier.weight(1f)) { mode = m }
+        }
+    }
+    if (mode == "Udhaar") {
+        UdhaarScreen(app, showHeader = false)
+        return
+    }
     Puff(Modifier.fillMaxWidth().padding(vertical = 8.dp)) { T("₹" + amount.ifEmpty { "0" }, 44, Modifier.align(Alignment.Center), bold = true) }
     if (!income) ChipRow(ranked(app.cats.filter { it != "Income" && it != "Refund" }, app.txs), cat) { cat = it }
     Field(note, { note = it }, "What was it? e.g. samosa")
@@ -575,7 +519,7 @@ fun Cash(app: App) {
             }
         }
     }
-    Cta("Add cash", modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+    Cta(if (income) "Save Cash Received" else "Save Cash Spend", modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
         val p = paise(amount)
         if (p != null && p > 0) {
             app.store?.add(Tx(time = System.currentTimeMillis(), amount = if (income) p else -p, account = "",
@@ -625,7 +569,8 @@ fun Rules(app: App) {
     var error by remember { mutableStateOf("") }
     var picking by remember { mutableStateOf(false) }
     Heading("Auto-name rules")
-    T("Ek hi shop/rakam 2–3 baar tag karo to rule khud banta hai, ya neeche manually set karein.", 12, Modifier.padding(bottom = 10.dp), color = t.dim)
+    T("Tag any shop or payment 2–3 times and Gullak learns an auto-rule, or create one below.", 12, Modifier.padding(bottom = 10.dp), color = t.dim)
+    Cta("Auto-tag unnamed payments now", t.mint, Modifier.fillMaxWidth().padding(bottom = 12.dp)) { app.guessOld() }
     app.rules.forEach { r ->
         Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp), padding = PaddingValues(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -691,7 +636,7 @@ fun GapScreen(app: App) {
 }
 
 @Composable
-fun UdhaarScreen(app: App) {
+fun UdhaarScreen(app: App, showHeader: Boolean = true) {
     val t = LocalTheme.current
     val ledgers = remember(app.txs, app.names) { udhaarLedger(app.txs, app.names) }
     var expanded by remember { mutableStateOf<String?>(null) }
@@ -701,8 +646,8 @@ fun UdhaarScreen(app: App) {
     val netDue = totalGiven - totalGot
     val green = if (t.dark) t.mint else Color(0xFF0E7C58)
 
-    Heading("Udhaar / Dost hisab")
-    Cta("+ Add Udhaar / Friend entry", t.hero, Modifier.fillMaxWidth().padding(bottom = 12.dp)) { adding = true }
+    if (showHeader) Heading("Udhaar / Dost hisab")
+    Cta("+ Add Udhaar / Friend entry", t.hero, Modifier.fillMaxWidth().padding(top = if (showHeader) 0.dp else 8.dp, bottom = 12.dp)) { adding = true }
 
     if (adding) {
         var gave by remember { mutableStateOf(true) }
@@ -746,9 +691,9 @@ fun UdhaarScreen(app: App) {
 
     Puff(Modifier.fillMaxWidth().padding(bottom = 12.dp), padding = PaddingValues(16.dp)) {
         Column {
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
-                Stat("Diya (Given)", money(totalGiven), t.butter, Modifier.weight(1f))
-                Stat("Wapas aaya", money(totalGot), t.mint, Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), Arrangement.spacedBy(10.dp)) {
+                Stat("Diya (Given)", money(totalGiven), t.butter, Modifier.weight(1f).fillMaxHeight())
+                Stat("Wapas aaya", money(totalGot), t.mint, Modifier.weight(1f).fillMaxHeight())
             }
             T(
                 when {
@@ -867,17 +812,17 @@ fun NavBar(current: String, go: (String) -> Unit, modifier: Modifier = Modifier)
             }
         }
         Puff(Modifier.fillMaxWidth(), color = t.nav, radius = if (t.look == Look.BRUTAL) 16.dp else 36.dp, padding = PaddingValues(6.dp, 8.dp)) {
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceAround, Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 val tabs = if (t.dial) listOf(all[0], all[1], "dial" to "", all[3], all[4]) else all
                 tabs.forEach { (key, label) ->
                     if (key == "dial") Puff(Modifier.size(62.dp).semantics { contentDescription = "Menu" }, color = t.hero, radius = 40.dp, onClick = { open = !open }, padding = PaddingValues(0.dp)) {
                         Box(Modifier.align(Alignment.Center).rotate(if (open) 45f else 0f)) { Ico("plus", t.onHero, 32.dp) }
                     } else {
                         val on = key == current
-                        Column(Modifier.clip(RoundedCornerShape(20.dp)).background(if (on) t.navOn else Color.Transparent)
-                            .clickable { open = false; go(key) }.widthIn(min = 58.dp).padding(vertical = 7.dp, horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(if (on) t.navOn else Color.Transparent)
+                            .clickable { open = false; go(key) }.padding(vertical = 7.dp, horizontal = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Ico(key, if (on) t.onNavOn else t.onNav, 22.dp)
-                            T(label, 11, color = if (on) t.onNavOn else t.onNav, bold = true, lines = 1)
+                            T(label, 11, color = if (on) t.onNavOn else t.onNav, bold = true, lines = 1, center = true)
                         }
                     }
                 }

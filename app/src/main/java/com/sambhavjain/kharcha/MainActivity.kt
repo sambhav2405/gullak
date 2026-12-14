@@ -39,7 +39,8 @@ import kotlinx.coroutines.withContext
 private class Loaded(val txs: List<Tx>, val rules: List<Rule>, val cats: List<String>, val names: Map<String, String>)
 
 class MainActivity : FragmentActivity() {
-    private var unlocked by mutableStateOf(false)
+    private var unlocked by mutableStateOf(true)
+    private var appLockEnabled by mutableStateOf(false)
     private var wantScan by mutableStateOf(false)
     private var permitted by mutableStateOf(false)
     private var scanning by mutableStateOf(false)
@@ -52,6 +53,7 @@ class MainActivity : FragmentActivity() {
     private var report by mutableStateOf<Store.Report?>(null)
     private var importing by mutableStateOf(false)
     private var tab by mutableStateOf("home")
+    private var statsSubTab by mutableStateOf("Overview")
     private var editing by mutableStateOf<Tx?>(null)
     private var find by mutableStateOf("")
     private var trailOf by mutableStateOf<Long?>(null)
@@ -211,6 +213,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun unlock() {
+        if (!appLockEnabled) { unlocked = true; return }
         if (unlocked || asking) return
         val prompt = BiometricPrompt(this, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { asking = false; unlocked = true }
@@ -226,6 +229,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        appLockEnabled = getSharedPreferences("p", 0).getBoolean("appLock", false)
+        unlocked = !appLockEnabled
         enableEdgeToEdge()
         refresh()
         if (!permitted && savedInstanceState == null) askPermissions()
@@ -246,10 +251,10 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onStart() { super.onStart(); Updater.check(this, "gullak", "Gullak.apk"); if (!away) refresh() }
-    override fun onPostResume() { super.onPostResume(); if (!away) unlock() }
+    override fun onPostResume() { super.onPostResume(); if (appLockEnabled && !away) unlock() }
     override fun onStop() {
         super.onStop()
-        if (!away && !isChangingConfigurations) { unlocked = false; asking = false }
+        if (appLockEnabled && !away && !isChangingConfigurations) { unlocked = false; asking = false }
     }
 
     @Composable
@@ -338,6 +343,8 @@ class MainActivity : FragmentActivity() {
             go = { to ->
                 when {
                     to == "scan" -> startScan()
+                    to == "autopilot" -> { statsSubTab = "Plan & AI"; find = app.find; tab = "stats" }
+                    to == "stats" -> { statsSubTab = "Overview"; find = app.find; tab = "stats" }
                     to.startsWith("trail:") -> {
                         val tid = to.removePrefix("trail:").toLongOrNull()
                         val target = data.txs.firstOrNull { it.id == tid }
@@ -446,9 +453,8 @@ class MainActivity : FragmentActivity() {
                     when (tab) {
                         "home" -> Home(app)
                         "cash" -> Cash(app)
-                        "stats" -> Stats(app)
+                        "stats" -> Stats(app, statsSubTab)
                         "analysis" -> Analysis(app)
-                        "autopilot" -> AutopilotScreen(app)
                         "rules" -> Rules(app)
                         "gap" -> GapScreen(app)
                         "udhaar" -> UdhaarScreen(app)
@@ -505,7 +511,14 @@ class MainActivity : FragmentActivity() {
                                 }.start()
                             },
                             restoreYearSms = { rescanYear(); smsFloor = prefs.getLong("smsFloor", 0L) },
-                            openTour = { showTour = true }))
+                            openTour = { showTour = true },
+                            appLockOn = appLockEnabled,
+                            setAppLock = { on ->
+                                appLockEnabled = on
+                                prefs.edit().putBoolean("appLock", on).apply()
+                                if (!on) unlocked = true
+                                Toast.makeText(this@MainActivity, if (on) "App Lock enabled" else "App Lock turned off", Toast.LENGTH_SHORT).show()
+                            }))
                     }
                     Spacer(Modifier.height(120.dp))
                 }

@@ -41,24 +41,24 @@ private val tourSlides = listOf(
         "Search",
         "2 / 6 • Date & Live Hisab",
         "₹40 se ₹10,000 → ₹700 tak poora hisab",
-        "Insights → Date & Hisab mein kisi bhi tarikh se tarikh ya Deposit (jaise ₹10,000) ka hisab dekhein: Opening + Aaye − Rent − Kharch = Bank Balance aur gayab paise ka exact time.",
-        "Kisi payment par tap → 'See what happened after this' dabayein.",
+        "Insights → Hisab & Bills mein kisi bhi tarikh ya Deposit (jaise ₹10,000) ka hisab dekhein: Opening + Aaye − Rent − Kharch = Bank Balance aur gayab paise ka exact time.",
+        "Kisi payment par tap → 'Live Hisab After' dabayein.",
         "₹40 + ₹10,000 − ₹8,152 − ₹1,188 = ₹700 ✓"
     ),
     TourSlide(
         "Bill",
-        "3 / 6 • Budget & Savings Plan",
+        "3 / 6 • Daily Limit & Plan AI",
         "Roz kitna kharch safe hai, pehle se jaanein",
-        "Insights → Save & Bills mein target savings aur din set karein — Gullak roz ka safe spend batata hai. Movie ya Rent ka alag paisa mile to '+ Add extra' ya 'Separate money' use karein.",
-        "Home screen par Gullak Widget laga kar bina app khole Safe/day dekhein.",
+        "Insights → Plan & AI mein monthly budget, category limits aur AI prediction ek jagah dekhein. Extra money mile to '+ Extra Money' jodein.",
+        "Home screen par Gullak Widget ya Payday Split se roz ka safe spend dekhein.",
         "Safe/day: ₹111  •  Left today: ₹71  •  Save: ₹30/day"
     ),
     TourSlide(
         "Loan",
-        "4 / 6 • Udhaar & Fixed Bills",
+        "4 / 6 • Cash, Udhaar & Fixed Bills",
         "Dost hisab aur sirf ₹600+ monthly bills",
-        "Udhaar / Dost hisab mein '+ Add Udhaar' se diya/liya likhein aur 1-tap settle karein. Recurring bills mein ab ₹20 chai repeat nahi hogi — sirf ₹600+ fixed-date Rent/EMI/Recharge dikhenge.",
-        "Insights → Save & Bills → Udhaar / Recurring bills.",
+        "Cash tab mein Cash Spent/Received aur Udhaar dono hain. Recurring bills mein sirf ₹600+ fixed-date Rent/EMI/Recharge dikhenge.",
+        "Cash → Udhaar, ya Insights → Hisab & Bills → Recurring Bills.",
         "Aunty Rent: ₹8,152 (1–5 tarikh) • Chai ₹20 ignored ✓"
     ),
     TourSlide(
@@ -158,12 +158,12 @@ fun FeatureTour(close: () -> Unit) {
                     )
                 }
             }
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
-                if (page > 0) Cta("Back", t.card, Modifier.weight(1f)) { page-- }
+            BtnRow {
+                if (page > 0) Cta("Back", t.card, Modifier.weight(1f).fillMaxHeight()) { page-- }
                 Cta(
                     if (page == tourSlides.lastIndex) "Start using Gullak" else "Next →",
                     t.hero,
-                    Modifier.weight(1.4f)
+                    Modifier.weight(1.4f).fillMaxHeight()
                 ) {
                     if (page == tourSlides.lastIndex) close() else page++
                 }

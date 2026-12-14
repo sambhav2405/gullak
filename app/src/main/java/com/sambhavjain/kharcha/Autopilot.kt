@@ -61,13 +61,13 @@ fun MenuGuideDialog(onClose: () -> Unit) {
                 T("Gullak Menu Guide", 18, bold = true)
                 T("Har menu ka kya kaam hai — bilkul simple:", 12, color = t.dim)
                 listOf(
-                    "Home" to "Balance, aaj kitna safe hai, naya paisa (₹500+) aane par split aur bhoola kharcha 1-tap add.",
-                    "History" to "Aapke saare Bank SMS, UPI aur Cash entries — search karein ya tap karke category badlein.",
-                    "Cash" to "Haath ke cash kharch ya dost ka udhaar (lena/dena) 2 second me likhein.",
-                    "Insights → Autopilot" to "Kis time (Morning/Evening/Night) zyada kharch hota hai, Month-end prediction, Category budgets aur Shift.",
-                    "Insights → Date & Hisab" to "Ek date se doosri date tak opening se closing bank balance ka poora hisab.",
-                    "Rules" to "Baar-baar aane wale stall/payment ko auto-tag karne ke liye (2–3 baar tick par khud banta hai).",
-                    "Settings (⚙)" to "PDF statement import, Monthly budget, UPI Pay alert, Backup aur App updates."
+                    "Home" to "Balance, Daily Safe Limit, fresh ₹500+ deposit split, and top chart.",
+                    "History" to "All Bank SMS, UPI & Cash entries with instant filters (Unnamed, Cash, Credits).",
+                    "Cash" to "Fast Cash spent/received keypad and Dost Udhaar / Split ledger in one tab.",
+                    "Insights → Overview" to "Charts, weekly comparison, time-of-day peaks, and Category/Payee breakdown.",
+                    "Insights → Plan & AI" to "Month-end prediction, Category budgets, Shift & AI Agent brief.",
+                    "Insights → Hisab & Bills" to "Opening-to-closing bank reconciliation, Recurring bills & Udhaar.",
+                    "Rules & Settings" to "Auto-tag habits, universal PDF statement import, alerts & themes."
                 ).forEach { (name, why) ->
                     Column {
                         T(name, 13, bold = true, color = t.accent)
@@ -80,10 +80,11 @@ fun MenuGuideDialog(onClose: () -> Unit) {
     }
 }
 
-/** Jab naya paisa (e.g. ₹500) aaye ya starting krni ho: dynamic Daily Limit + per-category breakdown + Shift. */
+/** Home par EK clean card: Daily Safe Limit, Month-end Pace, Forgotten 1-tap & Shift (zero duplicate cards) */
 @Composable
-fun DailyPocketCard(app: App) {
+fun HomeCoachCard(app: App) {
     val t = LocalTheme.current
+    val ctx = LocalContext.current
     val now = System.currentTimeMillis()
     var planStartModal by remember { mutableStateOf<Pair<Long, Tx?>?>(null) }
     var shifting by remember { mutableStateOf(false) }
@@ -96,69 +97,119 @@ fun DailyPocketCard(app: App) {
         if (!hasPocket) null
         else cycleDailyPace(app.txs, (app.pocketAmount - app.pocketSave).coerceAtLeast(0L), app.pocketStart, app.pocketDays, now)
     }
+    val scoped = remember(app.txs, app.trackFrom) {
+        if (app.trackFrom > 0) app.txs.filter { it.time >= app.trackFrom } else app.txs
+    }
+    val report = remember(scoped, app.names, app.rules, app.effectiveBudget, app.limits) {
+        buildAutopilotReport(scoped, app.names, app.rules, app.effectiveBudget, app.limits, now)
+    }
     val shifts = remember(app.txs, app.limits) { suggestBudgetShifts(app.txs, app.limits, now) }
+    val f = report.forecast
     fun show(p: Long) = if (app.hidden) "₹ ••••" else rs0(p)
 
-    // 1. Naya deposit banner (jab ₹200+ credit aaye aur abhi plan nahi bana)
     if (freshDep != null) {
         val depName = if (freshDep.party.isNotEmpty()) app.who(freshDep.party) else freshDep.note.ifEmpty { "Account" }
         Puff(Modifier.fillMaxWidth().padding(top = 12.dp), color = t.mint, padding = PaddingValues(14.dp, 12.dp)) {
             val ink = onColor(t.mint)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                T("${rs0(freshDep.amount)} aaye ($depName)!", 15, color = ink, bold = true)
-                T("Aaj se naya kharch plan aur daily limit shuru karein? Rare kharch (jaise Petrol) kam rakh kar split hoga.", 12, color = ink.copy(0.85f))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Cta("Plan from ${rs0(freshDep.amount)}", t.hero, Modifier.weight(1f)) {
+                T("${rs0(freshDep.amount)} aaye ($depName)", 15, color = ink, bold = true)
+                T("Set a daily spend limit & reserve rare expenses (like Petrol)?", 12, color = ink.copy(0.85f))
+                BtnRow {
+                    Cta("Plan from ${rs0(freshDep.amount)}", t.hero, Modifier.weight(1.4f).fillMaxHeight()) {
                         planStartModal = freshDep.amount to freshDep
                     }
-                    Cta("Skip", t.card) { app.dismissDepositBanner(freshDep.id) }
+                    Cta("Skip", t.card, Modifier.weight(1f).fillMaxHeight()) { app.dismissDepositBanner(freshDep.id) }
                 }
             }
         }
     }
 
-    // 2. Active Daily Pocket Card OR Starter CTA (when starting from scratch)
-    if (cycle != null) {
-        Puff(Modifier.fillMaxWidth().padding(top = 12.dp), padding = PaddingValues(16.dp, 14.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (cycle != null || app.effectiveBudget > 0L || f.spentSoFar > 0L || report.forgottenToday.isNotEmpty()) {
+        val over = if (cycle != null) cycle.leftToday < 0 else !f.onTrack
+        val statusTxt = when {
+            cycle != null && cycle.leftToday >= 0 -> "${show(cycle.leftToday)} left today"
+            cycle != null -> "${show(-cycle.leftToday)} over today"
+            f.budget > 0 && f.onTrack -> "On track"
+            f.budget > 0 -> "Over by ${show(f.projectedMonthEnd - f.budget)}"
+            else -> "Pace ${show(f.variablePacePerDay)}/d"
+        }
+        val mainNum = when {
+            cycle != null -> "${show(cycle.dailyLimitToday)}/day"
+            f.budget > 0 -> show(f.projectedMonthEnd)
+            else -> "${show(f.variablePacePerDay)}/day"
+        }
+        val mainSub = when {
+            cycle != null -> "Day ${cycle.dayNumber}/${cycle.totalDays} • ${show(cycle.remainingTotal)} pocket left"
+            f.budget > 0 -> "Month-end est • Budget ${show(f.budget)}"
+            else -> "Month-end est ${show(f.projectedMonthEnd)}"
+        }
+        val barFraction = when {
+            cycle != null && cycle.dailyLimitToday > 0 -> cycle.todaySpent.toFloat() / cycle.dailyLimitToday
+            f.budget > 0 -> f.spentSoFar.toFloat() / f.budget
+            else -> 0f
+        }
+
+        Puff(Modifier.fillMaxWidth().padding(top = 12.dp), onClick = { app.go("autopilot") }, padding = PaddingValues(16.dp, 14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        T("Aaj kitna safe hai • Day ${cycle.dayNumber}/${cycle.totalDays}", 12, color = t.dim, bold = true)
-                        T(show(cycle.dailyLimitToday) + "/day", 24, bold = true, color = if (cycle.leftToday < 0) t.accent else goodGreen)
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        T(
-                            if (cycle.leftToday >= 0) "${show(cycle.leftToday)} left today"
-                            else "${show(-cycle.leftToday)} over today",
-                            13, bold = true, color = if (cycle.leftToday >= 0) goodGreen else t.accent,
-                        )
-                        T("${show(cycle.remainingTotal)} total left", 11, color = t.dim)
+                    T(if (cycle != null) "Daily Safe Limit" else "Monthly Pace & AI", 13, Modifier.weight(1f), color = t.dim, bold = true)
+                    Box(
+                        Modifier.clip(RoundedCornerShape(20.dp))
+                            .background((if (over) t.accent else goodGreen).copy(0.15f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        T(statusTxt, 11, color = if (over) t.accent else goodGreen, bold = true, lines = 1)
                     }
                 }
-                AutoBar(
-                    if (cycle.dailyLimitToday > 0) cycle.todaySpent.toFloat() / cycle.dailyLimitToday else 0f,
-                    if (cycle.leftToday < 0) t.accent else t.hero,
-                    9,
-                )
+
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Column(Modifier.weight(1f)) {
+                        T(mainNum, 26, bold = true, color = if (over) t.accent else if (cycle != null) goodGreen else t.ink, lines = 1)
+                        T(mainSub, 12, color = t.dim, lines = 1)
+                    }
+                    if (cycle != null) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            T(show(f.projectedMonthEnd), 16, bold = true, color = if (f.onTrack) t.ink else t.accent, lines = 1)
+                            T("month-end est", 11, color = t.dim)
+                        }
+                    } else f.safePerDay?.let { spd ->
+                        Column(horizontalAlignment = Alignment.End) {
+                            T(show(spd), 16, bold = true, color = if (spd == 0L) t.accent else goodGreen, lines = 1)
+                            T("safe/day (${f.daysLeft + 1}d)", 11, color = t.dim)
+                        }
+                    }
+                }
+
+                if (cycle != null || f.budget > 0) {
+                    AutoBar(barFraction, if (over) t.accent else t.hero, 8)
+                }
+
                 if (app.limits.isNotEmpty()) {
-                    val daysDiv = cycle.daysLeft.coerceAtLeast(1) + 1
+                    val daysDiv = (cycle?.daysLeft ?: f.daysLeft).coerceAtLeast(0) + 1
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         app.limits.entries.take(5).forEach { (cat, lim) ->
-                            val used = spentIn(app.txs, cat, maxOf(app.pocketStart, periodStart(lim.period, now)))
+                            val startAt = if (app.pocketStart > 0) maxOf(app.pocketStart, periodStart(lim.period, now)) else periodStart(lim.period, now)
+                            val used = spentIn(app.txs, cat, startAt)
                             val rem = (lim.amount - used).coerceAtLeast(0L)
                             val perDay = rem / daysDiv
-                            val rareMark = if (cat in app.rareCats) " (rare)" else ""
+                            val tag = when {
+                                used > lim.amount -> "$cat Over"
+                                perDay >= 100L -> "$cat ${show(perDay)}/d"
+                                else -> "$cat ${show(rem)}"
+                            }
                             Box(
                                 Modifier.clip(RoundedCornerShape(12.dp))
                                     .background((if (used > lim.amount) t.accent else t.ink).copy(0.08f))
                                     .clickable { shifting = true }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                T("$cat: ${show(perDay)}/d$rareMark", 11, bold = true, color = if (used > lim.amount) t.accent else t.ink)
+                                T(tag, 11, bold = true, color = if (used > lim.amount) t.accent else t.ink, lines = 1)
                             }
                         }
                     }
                 }
+
+                val riskCat = report.categoryPaces.firstOrNull { it.willOvershoot }
                 if (shifts.isNotEmpty()) {
                     val s = shifts.first()
                     Box(
@@ -166,25 +217,45 @@ fun DailyPocketCard(app: App) {
                             .clickable { app.shiftBudget(s.fromCategory, s.toCategory, s.amount) }
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        T("⇄ ${s.toCategory} badh gaya? Tap to shift ${rs0(s.amount)} from ${s.fromCategory}", 12, color = onColor(t.butter), bold = true)
+                        T("⇄ ${s.toCategory} rising — Tap to shift ${rs0(s.amount)} from ${s.fromCategory}", 12, color = onColor(t.butter), bold = true)
+                    }
+                } else if (riskCat != null && riskCat.limit != null) {
+                    T("⚠ ${riskCat.category}: ${show(riskCat.spent)} / ${show(riskCat.limit)} (proj ${show(riskCat.projected)})", 12, color = t.accent, bold = true)
+                }
+
+                if (report.forgottenToday.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        T("Forgot?", 12, color = t.dim, bold = true)
+                        report.forgottenToday.forEach { h ->
+                            Chip("+ ${rs0(h.amount)} ${h.note}", false) { logHabitCash(app, ctx, h) }
+                        }
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Cta("New ₹ arrived", t.mint, Modifier.weight(1f)) {
-                        val bal = balances(app.txs).values.sum()
-                        planStartModal = (if (bal > 0) bal else 50_000L) to null
+
+                BtnRow {
+                    Cta("Plan & AI →", t.mint, Modifier.weight(1f).fillMaxHeight()) { app.go("autopilot") }
+                    if (app.limits.size >= 2) {
+                        Cta("⇄ Shift Budget", t.card, Modifier.weight(1f).fillMaxHeight()) { shifting = true }
+                    } else {
+                        Cta("Start / New ₹", t.butter, Modifier.weight(1f).fillMaxHeight()) {
+                            val bal = balances(app.txs).values.sum()
+                            planStartModal = (if (bal > 0) bal else 50_000L) to null
+                        }
                     }
-                    if (app.limits.size >= 2) Cta("⇄ Shift", t.card) { shifting = true }
                 }
             }
         }
-    } else if (freshDep == null && app.effectiveBudget == 0L) {
-        Puff(Modifier.fillMaxWidth().padding(top = 12.dp), color = t.butter, padding = PaddingValues(16.dp, 13.dp)) {
+    } else if (freshDep == null) {
+        Puff(Modifier.fillMaxWidth().padding(top = 12.dp), color = t.butter, padding = PaddingValues(16.dp, 14.dp)) {
             val ink = onColor(t.butter)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                T("Nayi shuruwat? Jab paisa aaye tab se track karein", 15, color = ink, bold = true)
-                T("Jaise ₹500 ya ₹2,000 aayein to bata dein — Gullak daily limit aur har category ka hisab khud set karega.", 12, color = ink.copy(0.85f))
-                Cta("Start plan from ₹500 / ₹…", t.hero, Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                T("Set a daily spend plan", 15, color = ink, bold = true)
+                T("Enter what you have (e.g. ₹500 or ₹2,000) and Gullak sets safe daily limits automatically.", 12, color = ink.copy(0.85f))
+                Cta("Start Plan from ₹500", t.hero, Modifier.fillMaxWidth()) {
                     val bal = balances(app.txs).values.sum()
                     planStartModal = (if (bal > 0) bal else 50_000L) to null
                 }
@@ -193,12 +264,7 @@ fun DailyPocketCard(app: App) {
     }
 
     planStartModal?.let { (initAmt, depTx) ->
-        PocketPlanDialog(
-            app = app,
-            initialAmount = initAmt,
-            depositTx = depTx,
-            onClose = { planStartModal = null },
-        )
+        PocketPlanDialog(app = app, initialAmount = initAmt, depositTx = depTx, onClose = { planStartModal = null })
     }
     if (shifting) ShiftBudgetDialog(app) { shifting = false }
 }
@@ -231,9 +297,9 @@ fun PocketPlanDialog(app: App, initialAmount: Long, depositTx: Tx?, onClose: () 
                 T("Start Pocket Plan", 18, bold = true)
                 T("Jis din paisa aaye tab se track & daily limit banayein:", 12, color = t.dim)
 
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("500", "1000", "2000", "5000").forEach { preset ->
-                        Chip("₹$preset", amtRupees == preset) { amtRupees = preset }
+                        Chip("₹$preset", amtRupees == preset, Modifier.weight(1f)) { amtRupees = preset }
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -244,7 +310,7 @@ fun PocketPlanDialog(app: App, initialAmount: Long, depositTx: Tx?, onClose: () 
                 T("Kitne din chalana hai?", 12, color = t.dim, bold = true)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(7, 10, 15, 30).forEach { d ->
-                        Chip("${d}d", days == d) { days = d }
+                        Chip("${d}d", days == d, Modifier.weight(1f)) { days = d }
                     }
                 }
 
@@ -270,14 +336,16 @@ fun PocketPlanDialog(app: App, initialAmount: Long, depositTx: Tx?, onClose: () 
                     }
                 }
 
-                Cta("Start Plan from Today", t.hero, Modifier.fillMaxWidth()) {
-                    if (amtPaise > 0L) {
-                        val startAt = depositTx?.time ?: now
-                        app.applyPocketPlan(plan, startAt, depositTx?.id ?: 0L, rares)
-                        onClose()
+                BtnRow {
+                    Cta("Cancel", t.card, Modifier.weight(1f).fillMaxHeight(), onClose)
+                    Cta("Start Plan", t.hero, Modifier.weight(1.4f).fillMaxHeight()) {
+                        if (amtPaise > 0L) {
+                            val startAt = depositTx?.time ?: now
+                            app.applyPocketPlan(plan, startAt, depositTx?.id ?: 0L, rares)
+                            onClose()
+                        }
                     }
                 }
-                Cta("Cancel", t.card, Modifier.fillMaxWidth(), onClose)
             }
         }
     }
@@ -299,46 +367,48 @@ fun ShiftBudgetDialog(app: App, onClose: () -> Unit) {
         Puff(Modifier.fillMaxWidth(), padding = PaddingValues(18.dp)) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 T("Shift category budget", 18, bold = true)
-                T("Agar kisi ek category me kharch zyada badhe to kam-use category se paisa transfer karein:", 12, color = t.dim)
+                T("Move unused room from one category to another:", 12, color = t.dim)
                 if (donorList.isEmpty()) {
-                    T("Pehle kam se kam 1 category limit set karein.", 13, color = t.accent)
+                    T("Set at least 1 category limit first.", 13, color = t.accent)
+                    Cta("Close", t.card, Modifier.fillMaxWidth(), onClose)
                 } else {
-                    T("Kis category se nikalein? (From)", 12, color = t.dim, bold = true)
+                    T("From category", 12, color = t.dim, bold = true)
                     ChipRow(donorList, fromCat) {
                         fromCat = it
                         if (toCat == it) toCat = cats.firstOrNull { c -> c != it }.orEmpty()
                     }
                     val avail = app.limits[fromCat]?.amount ?: 0L
-                    T("Available in $fromCat: ${rs0(avail)}", 12, color = goodGreen, bold = true)
+                    T("Limit in $fromCat: ${rs0(avail)}", 12, color = goodGreen, bold = true)
 
-                    T("Kis category me dalein? (To)", 12, color = t.dim, bold = true)
+                    T("To category", 12, color = t.dim, bold = true)
                     ChipRow(cats.filter { it != fromCat }.take(10), toCat) { toCat = it }
 
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("50", "100", "200", "500").forEach { p ->
-                            Chip("₹$p", amtRupees == p) { amtRupees = p }
+                            Chip("₹$p", amtRupees == p, Modifier.weight(1f)) { amtRupees = p }
                         }
                     }
                     Field(amtRupees, { amtRupees = it.filter(Char::isDigit).take(6) }, "Shift ₹", number = true)
                     val movePaise = (amtRupees.toLongOrNull() ?: 0L) * 100L
-                    Cta("Shift budget now", t.hero, Modifier.fillMaxWidth()) {
-                        if (fromCat.isNotEmpty() && toCat.isNotEmpty() && movePaise > 0L) {
-                            app.shiftBudget(fromCat, toCat, movePaise)
-                            onClose()
+                    BtnRow {
+                        Cta("Close", t.card, Modifier.weight(1f).fillMaxHeight(), onClose)
+                        Cta("Shift Now", t.hero, Modifier.weight(1.4f).fillMaxHeight()) {
+                            if (fromCat.isNotEmpty() && toCat.isNotEmpty() && movePaise > 0L) {
+                                app.shiftBudget(fromCat, toCat, movePaise)
+                                onClose()
+                            }
                         }
                     }
                 }
-                Cta("Close", t.card, Modifier.fillMaxWidth(), onClose)
             }
         }
     }
 }
 
-/** Home par compact Autonomous AI summary: month-end forecast, peak time, category alerts & 1-tap forgotten habits. */
+/** Insights → Overview में समय-वार खर्च */
 @Composable
-fun AutopilotCard(app: App) {
+fun TimeOfDayCard(app: App) {
     val t = LocalTheme.current
-    val ctx = LocalContext.current
     val now = System.currentTimeMillis()
     val scoped = remember(app.txs, app.trackFrom) {
         if (app.trackFrom > 0) app.txs.filter { it.time >= app.trackFrom } else app.txs
@@ -346,87 +416,27 @@ fun AutopilotCard(app: App) {
     val report = remember(scoped, app.names, app.rules, app.effectiveBudget, app.limits) {
         buildAutopilotReport(scoped, app.names, app.rules, app.effectiveBudget, app.limits, now)
     }
-    if (report.forecast.spentSoFar == 0L && report.timeBuckets.all { it.amount == 0L } && report.forgottenToday.isEmpty()) return
-
-    val f = report.forecast
-    val topBucket = report.timeBuckets.maxByOrNull { it.amount }
-    val riskCat = report.categoryPaces.firstOrNull { it.willOvershoot }
-    fun show(p: Long) = if (app.hidden) "₹ ••••" else rs0(p)
-
-    Puff(Modifier.fillMaxWidth().padding(top = 12.dp), onClick = { app.go("autopilot") }, padding = PaddingValues(16.dp, 14.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                T("Autopilot • Month-end", 13, Modifier.weight(1f), color = t.dim, bold = true)
-                Box(
-                    Modifier.clip(RoundedCornerShape(20.dp))
-                        .background((if (f.onTrack) goodGreen else t.accent).copy(0.15f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    T(
-                        if (f.budget <= 0) "Pace ${show(f.variablePacePerDay)}/d"
-                        else if (f.onTrack) "On track"
-                        else "Over by ${show(f.projectedMonthEnd - f.budget)}",
-                        11,
-                        color = if (f.onTrack) goodGreen else t.accent,
-                        bold = true,
-                    )
-                }
-            }
-
-            Row(verticalAlignment = Alignment.Bottom) {
-                Column(Modifier.weight(1f)) {
-                    T(show(f.projectedMonthEnd), 24, bold = true, color = if (f.onTrack) t.ink else t.accent)
-                    T(
-                        buildString {
-                            append("Predicted by month-end")
-                            if (f.upcomingBills > 0) append(" (incl. ${show(f.upcomingBills)} bills)")
-                        },
-                        11, color = t.dim,
-                    )
-                }
-                f.safePerDay?.let { spd ->
-                    Column(horizontalAlignment = Alignment.End) {
-                        T(show(spd), 17, bold = true, color = if (spd == 0L) t.accent else goodGreen)
-                        T("safe/day (${f.daysLeft + 1}d left)", 11, color = t.dim)
+    if (report.timeBuckets.all { it.amount == 0L }) return
+    val bucketMax = report.timeBuckets.maxOfOrNull { it.amount }?.coerceAtLeast(1) ?: 1L
+    Heading("Spending by time of day")
+    Puff(Modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            report.timeBuckets.forEach { b ->
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        T("${b.label} (${b.hours})", 13, Modifier.weight(1f), bold = true)
+                        T("${rs0(b.amount)} (${b.count}x)", 13, bold = true)
                     }
+                    Spacer(Modifier.height(4.dp))
+                    AutoBar(b.amount.toFloat() / bucketMax, if (b.amount == bucketMax && b.amount > 0) t.accent else t.hero, 8)
+                    if (b.topCategory.isNotEmpty()) T("Mostly ${b.topCategory}", 11, color = t.dim)
                 }
             }
-
-            if (topBucket != null && topBucket.amount > 0) {
-                val topNote = if (topBucket.topCategory.isNotEmpty()) " • mostly ${topBucket.topCategory}" else ""
-                T("Peak spend: ${topBucket.label} (${topBucket.hours}) ${show(topBucket.amount)}$topNote", 12, color = t.ink)
+            if (report.weekdayAvgPerDay > 0 || report.weekendAvgPerDay > 0) {
+                T("Weekday avg ${rs0(report.weekdayAvgPerDay)}/day  •  Weekend avg ${rs0(report.weekendAvgPerDay)}/day", 12, color = t.dim)
             }
-            if (riskCat != null && riskCat.limit != null) {
-                T(
-                    "⚠ ${riskCat.category}: ${show(riskCat.spent)} / ${show(riskCat.limit)} (proj ${show(riskCat.projected)})",
-                    12, color = t.accent, bold = true,
-                )
-            }
-
-            if (report.forgottenToday.isNotEmpty()) {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    T("Forgot?", 12, color = t.dim, bold = true)
-                    report.forgottenToday.forEach { h ->
-                        Box(
-                            Modifier.clip(RoundedCornerShape(16.dp)).background(t.butter)
-                                .clickable { logHabitCash(app, ctx, h) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            T("+ ${rs0(h.amount)} ${h.note}", 12, color = onColor(t.butter), bold = true)
-                        }
-                    }
-                }
-            }
-
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Cta("Categories & AI →", t.mint, Modifier.weight(1f)) { app.go("autopilot") }
-                Cta("Copy for Agent", t.card) {
-                    copyAgentBrief(ctx, formatAgentBrief(report, fmt("d MMM yyyy", now)))
-                }
+            if (report.smallSpendCount > 0) {
+                T("Small spends (<=₹100): ${report.smallSpendCount} times = ${rs0(report.smallSpendTotal)} (~${rs0(report.smallSpendPerMonthEst)}/mo)", 12, color = t.ink, bold = true)
             }
         }
     }
@@ -448,35 +458,51 @@ fun AutopilotScreen(app: App, showHeader: Boolean = true) {
     var suggestPreview by remember { mutableStateOf<Map<String, Limit>?>(null) }
     var openPocket by remember { mutableStateOf(false) }
     var openShift by remember { mutableStateOf(false) }
+    var extraDlg by remember { mutableStateOf(false) }
     var doneMsg by remember { mutableStateOf("") }
 
     if (showHeader) {
-        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Heading("Gullak Autopilot")
-                T("Autonomous spend tracker, time patterns, daily pocket & prediction", 12, color = t.dim)
-            }
-        }
+        Heading("Plan & AI")
     }
 
-    // 1. Agent & Productivity Briefing + New Money Pocket button
-    val brief = remember(report) { formatAgentBrief(report, fmt("d MMM yyyy, hh:mm a", now)) }
-    Puff(Modifier.fillMaxWidth().padding(top = 10.dp), color = t.hero, padding = PaddingValues(16.dp)) {
+    // 1. Month-End Prediction + Daily Pocket + Extra Money
+    val f = report.forecast
+    Puff(Modifier.fillMaxWidth().padding(top = 6.dp), padding = PaddingValues(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            T("Agent Briefing & Pocket", 16, color = t.onHero, bold = true)
-            val peakTxt = report.peakHour?.let { h ->
-                val lbl = if (h == 0) "12 AM" else if (h < 12) "$h AM" else if (h == 12) "12 PM" else "${h - 12} PM"
-                "Peak hour: $lbl (${rs0(report.peakHourAmount)})"
-            } ?: "Track spends to detect peak hour"
-            T(
-                "$peakTxt • ${report.autoRuleCount} auto-habits • ${report.unnamedCount} unnamed",
-                12, color = t.onHero.copy(0.9f),
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Cta("Copy Brief", t.card, Modifier.weight(1f)) { copyAgentBrief(ctx, brief) }
-                Cta("Send to Agent", t.mint, Modifier.weight(1f)) { shareAgentBrief(ctx, brief) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    T("Month-end projection", 12, color = t.dim)
+                    T(rs0(f.projectedMonthEnd), 28, bold = true, color = if (f.onTrack) t.ink else t.accent, lines = 1)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    T(if (f.budget > 0) "Budget (+Extra)" else "Pace", 12, color = t.dim)
+                    T(if (f.budget > 0) rs0(f.budget) else "${rs0(f.variablePacePerDay)}/d", 17, bold = true, lines = 1)
+                }
             }
-            Cta("New ₹ Arrived / Pocket Splitter", t.butter, Modifier.fillMaxWidth()) { openPocket = true }
+            T(
+                buildString {
+                    append("Spent ${rs0(f.spentSoFar)} (${f.daysElapsed}d) • ${rs0(f.variablePacePerDay)}/day")
+                    if (f.fixedPaid > 0) append(" • Bills ${rs0(f.fixedPaid)}")
+                },
+                12, color = t.dim,
+            )
+            f.safePerDay?.let { spd ->
+                T(
+                    if (spd > 0) "Stay on track: keep within ${rs0(spd)}/day for ${f.daysLeft + 1}d"
+                    else "Budget crossed — shift budgets or pause extras",
+                    13, color = if (spd > 0) goodGreen else t.accent, bold = true,
+                )
+            }
+            BtnRow(Modifier.padding(top = 4.dp)) {
+                Cta("Pocket Plan", t.butter, Modifier.weight(1f).fillMaxHeight()) { openPocket = true }
+                Cta("+ Extra Money", t.mint, Modifier.weight(1f).fillMaxHeight()) { extraDlg = true }
+            }
+            if (app.extraBudget > 0) {
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    T("Extra added this month: +${rs0(app.extraBudget)}", 12, color = t.dim, bold = true)
+                    T("Reset", 12, Modifier.clickable { app.addExtraBudget(-app.extraBudget) }.padding(4.dp), color = t.accent, bold = true)
+                }
+            }
         }
     }
 
@@ -486,14 +512,13 @@ fun AutopilotScreen(app: App, showHeader: Boolean = true) {
         Puff(Modifier.fillMaxWidth(), color = t.butter, padding = PaddingValues(14.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val ink = onColor(t.butter)
-                T("You usually spend on these almost daily, but none is logged today:", 12, color = ink)
                 report.forgottenToday.forEach { h ->
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Sticker(h.category, 30.dp)
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                             T("${h.note} (${h.category})", 14, color = ink, bold = true)
                             val hr = if (h.typicalHour == 0) "12 AM" else if (h.typicalHour < 12) "${h.typicalHour} AM" else if (h.typicalHour == 12) "12 PM" else "${h.typicalHour - 12} PM"
-                            T("Seen ${h.count14d}d recently around $hr", 11, color = ink.copy(0.8f))
+                            T("Usually around $hr (${h.count14d}d)", 11, color = ink.copy(0.8f))
                         }
                         Chip("+ ${rs0(h.amount)}", true) { logHabitCash(app, ctx, h) }
                     }
@@ -502,58 +527,20 @@ fun AutopilotScreen(app: App, showHeader: Boolean = true) {
         }
     }
 
-    // 3. Smart Month-End Prediction
-    val f = report.forecast
-    Heading("Month-end prediction")
-    Puff(Modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    T("Projected total", 12, color = t.dim)
-                    T(rs0(f.projectedMonthEnd), 28, bold = true, color = if (f.onTrack) t.ink else t.accent)
-                }
-                if (f.budget > 0) Column(horizontalAlignment = Alignment.End) {
-                    T("Budget", 12, color = t.dim)
-                    T(rs0(f.budget), 18, bold = true)
-                }
-            }
-            T(
-                buildString {
-                    append("Spent so far: ${rs0(f.spentSoFar)} (${f.daysElapsed}d)")
-                    if (f.fixedPaid > 0) append(" • Fixed bills: ${rs0(f.fixedPaid)}")
-                },
-                12, color = t.dim,
-            )
-            T(
-                "Weighted daily pace: ${rs0(f.variablePacePerDay)}/day • ${f.daysLeft} days left",
-                12, color = t.ink, bold = true,
-            )
-            if (f.upcomingBills > 0) T("Upcoming bills before month-end: ${rs0(f.upcomingBills)}", 12, color = t.accent)
-            f.safePerDay?.let { spd ->
-                T(
-                    if (spd > 0) "Stay on budget: spend at most ${rs0(spd)}/day from today."
-                    else "Budget crossed — shift budgets or pause discretionary spend.",
-                    13, color = if (spd > 0) goodGreen else t.accent, bold = true,
-                )
-            }
-            if (Math.abs(f.naiveLinear - f.projectedMonthEnd) >= 50_000L) {
-                T("Fixed/one-off spends separated from daily pace (simple average would show ${rs0(f.naiveLinear)}).", 11, color = t.dim)
-            }
-        }
-    }
-
-    // 4. Category Budgets (Decide + Auto-suggest + Shift between categories)
+    // 3. Category Budgets (SINGLE authoritative home across entire app!)
     Heading("Category budgets")
     Puff(Modifier.fillMaxWidth(), padding = PaddingValues(14.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Cta("+ Set budget", t.butter, Modifier.weight(1f)) { editingCat = "" }
-                Cta("Auto-suggest", t.mint) {
+            BtnRow {
+                Cta("+ Set Limit", t.butter, Modifier.weight(1f).fillMaxHeight()) { editingCat = "" }
+                Cta("Auto-Suggest", t.mint, Modifier.weight(1f).fillMaxHeight()) {
                     val s = suggestCategoryLimits(scoped, app.effectiveBudget, now)
                     if (s.isEmpty()) Toast.makeText(ctx, "Spend in a few categories first to auto-suggest.", Toast.LENGTH_SHORT).show()
                     else suggestPreview = s
                 }
-                if (app.limits.size >= 2) Cta("⇄ Shift", t.card) { openShift = true }
+            }
+            if (app.limits.size >= 2) {
+                Cta("⇄ Shift Budget Between Categories", t.card, Modifier.fillMaxWidth()) { openShift = true }
             }
             if (shifts.isNotEmpty()) {
                 shifts.forEach { s ->
@@ -562,7 +549,7 @@ fun AutopilotScreen(app: App, showHeader: Boolean = true) {
                             .clickable { app.shiftBudget(s.fromCategory, s.toCategory, s.amount) }
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        T("⇄ ${s.reason} → Tap to shift ${rs0(s.amount)} to ${s.toCategory}", 12, color = onColor(t.butter), bold = true)
+                        T("⇄ ${s.reason} → Shift ${rs0(s.amount)} to ${s.toCategory}", 12, color = onColor(t.butter), bold = true)
                     }
                 }
             }
@@ -587,7 +574,7 @@ fun AutopilotScreen(app: App, showHeader: Boolean = true) {
                                         val tail = if (c.willOvershoot) "OVER • proj ${rs0(c.projected)}" else "safe ${rs0(rem / daysDiv)}/d"
                                         "${rs0(c.spent)} / ${rs0(c.limit)} • $tail"
                                     } else {
-                                        "Spent ${rs0(c.spent)} • Proj ${rs0(c.projected)} • Tap to set limit"
+                                        "Spent ${rs0(c.spent)} • Proj ${rs0(c.projected)} • Tap to set"
                                     }
                                     T(sub, 11, color = if (c.willOvershoot) t.accent else t.dim, bold = c.willOvershoot)
                                 }
@@ -605,71 +592,32 @@ fun AutopilotScreen(app: App, showHeader: Boolean = true) {
         }
     }
 
-    // 5. Kis Time Kya Kharcha (Time of Day + Merchants + Impulse)
-    Heading("When & where you spend")
-    val bucketMax = report.timeBuckets.maxOfOrNull { it.amount }?.coerceAtLeast(1) ?: 1L
-    Puff(Modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            report.timeBuckets.forEach { b ->
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        T("${b.label} (${b.hours})", 13, Modifier.weight(1f), bold = true)
-                        T("${rs0(b.amount)} (${b.count}x)", 13, bold = true)
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    AutoBar(b.amount.toFloat() / bucketMax, if (b.amount == bucketMax && b.amount > 0) t.accent else t.hero, 8)
-                    if (b.topCategory.isNotEmpty()) T("Mostly ${b.topCategory}", 11, color = t.dim)
-                }
-            }
-            if (report.weekdayAvgPerDay > 0 || report.weekendAvgPerDay > 0) {
-                T("Weekday avg ${rs0(report.weekdayAvgPerDay)}/day  •  Weekend avg ${rs0(report.weekendAvgPerDay)}/day", 12, color = t.dim)
-            }
-            if (report.smallSpendCount > 0) {
-                T("Small spends (<=₹100): ${report.smallSpendCount} times = ${rs0(report.smallSpendTotal)} (~${rs0(report.smallSpendPerMonthEst)}/month)",
-                    12, color = t.ink, bold = true)
-            }
-        }
-    }
-
-    if (report.topMerchants.isNotEmpty()) {
-        Heading("Top shops & payees")
-        report.topMerchants.forEach { m ->
-            Puff(
-                Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                onClick = { app.find = m.party; app.go("list") },
-                padding = PaddingValues(14.dp, 10.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Sticker(m.topCategory, 32.dp)
-                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                        T(m.displayName, 14, bold = true, lines = 1)
-                        T("${m.count} payments • Mostly ${m.topCategory}", 11, color = t.dim)
-                    }
-                    T(rs0(m.total), 15, bold = true)
-                }
-            }
-        }
-    }
-
-    // 6. Auto-learned habits card
-    Heading("Auto-learned habits (${app.rules.size})")
-    Puff(Modifier.fillMaxWidth(), padding = PaddingValues(14.dp)) {
+    // 4. Agent Briefing + Single Shortcut to Rules
+    val brief = remember(report) { formatAgentBrief(report, fmt("d MMM yyyy, hh:mm a", now)) }
+    Heading("Agent & Rules")
+    Puff(Modifier.fillMaxWidth(), color = t.hero, padding = PaddingValues(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            T(
-                "Tag the same shop or payment 2–3 times (like Chai at a stall) and Gullak learns a rule automatically for future & unnamed payments.",
-                12, color = t.dim,
-            )
-            Cta("Auto-tag unnamed payments now", t.mint, Modifier.fillMaxWidth()) { app.guessOld() }
-            app.rules.take(6).forEach { r ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Sticker(r.category, 26.dp)
-                    Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                        T("Always \"${r.note}\" (${r.category})", 13, bold = true, lines = 1)
-                        T(listOfNotNull(r.amount?.let { money(it) }, r.party.ifEmpty { null }?.let { app.who(it) }).joinToString(" • "), 11, color = t.dim, lines = 1)
-                    }
-                    T("Remove", 12, Modifier.clickable { app.store?.deleteRule(r.id) }.padding(6.dp), color = t.accent, bold = true)
-                }
+            T("Share summary with AI Agent", 15, color = t.onHero, bold = true)
+            val peakTxt = report.peakHour?.let { h ->
+                val lbl = if (h == 0) "12 AM" else if (h < 12) "$h AM" else if (h == 12) "12 PM" else "${h - 12} PM"
+                "Peak: $lbl"
+            } ?: "Track spends"
+            T("$peakTxt • ${report.autoRuleCount} auto-habits • ${report.unnamedCount} unnamed", 12, color = t.onHero.copy(0.9f))
+            BtnRow {
+                Cta("Copy Brief", t.card, Modifier.weight(1f).fillMaxHeight()) { copyAgentBrief(ctx, brief) }
+                Cta("Send to Agent", t.mint, Modifier.weight(1f).fillMaxHeight()) { shareAgentBrief(ctx, brief) }
             }
+        }
+    }
+
+    Puff(Modifier.fillMaxWidth().padding(top = 10.dp), onClick = { app.go("rules") }, padding = PaddingValues(14.dp, 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Sticker("Chai", 32.dp)
+            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                T("Auto-naming rules (${app.rules.size})", 14, bold = true)
+                T("Manage learned habits or auto-tag old unnamed payments", 11, color = t.dim)
+            }
+            T("Open →", 13, color = t.accent, bold = true)
         }
     }
 
@@ -678,8 +626,27 @@ fun AutopilotScreen(app: App, showHeader: Boolean = true) {
         PocketPlanDialog(app, if (bal > 0) bal else 50_000L, null) { openPocket = false }
     }
     if (openShift) ShiftBudgetDialog(app) { openShift = false }
+    if (extraDlg) {
+        var amt by remember { mutableStateOf("") }
+        Dialog({ extraDlg = false }) {
+            Puff(Modifier.fillMaxWidth(), color = t.card, padding = PaddingValues(20.dp)) {
+                Column {
+                    T("Add extra budget this month", 17, bold = true)
+                    T("e.g. ₹500 ghar se movie ya gift ke liye mile", 12, Modifier.padding(bottom = 8.dp), color = t.dim)
+                    Field(amt, { amt = it.filter(Char::isDigit).take(6) }, "Amount in ₹", number = true)
+                    BtnRow {
+                        Cta("Cancel", t.card, Modifier.weight(1f).fillMaxHeight()) { extraDlg = false }
+                        Cta("Add", t.hero, Modifier.weight(1.4f).fillMaxHeight()) {
+                            val p = (amt.toLongOrNull() ?: 0L) * 100
+                            if (p > 0) app.addExtraBudget(p)
+                            extraDlg = false
+                        }
+                    }
+                }
+            }
+        }
+    }
 
-    // Dialog: Edit Category Limit
     editingCat?.let { start ->
         var cat by remember { mutableStateOf(start.ifEmpty { ranked(app.cats.filter { it !in nonHabitCats }, app.txs).firstOrNull() ?: "Chai" }) }
         var period by remember { mutableStateOf(app.limits[start]?.period ?: "1M") }
@@ -694,22 +661,26 @@ fun AutopilotScreen(app: App, showHeader: Boolean = true) {
                     }
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("500", "1000", "2000", "5000").forEach { preset ->
-                            Chip("₹$preset", rupees == preset) { rupees = preset }
+                            Chip("₹$preset", rupees == preset, Modifier.weight(1f)) { rupees = preset }
                         }
                     }
                     Field(rupees, { rupees = it.filter(Char::isDigit).take(7) }, "Limit in ₹", number = true)
                     val value = (rupees.toLongOrNull() ?: 0) * 100
-                    Cta("Save budget", modifier = Modifier.fillMaxWidth()) {
-                        if (cat.isNotEmpty() && value > 0) {
-                            app.setLimit(cat, Limit(value, period))
-                            doneMsg = "$cat budget set to ${rs0(value)} (${periods.getValue(period)})"
-                            editingCat = null
+                    BtnRow {
+                        if (app.limits.containsKey(cat)) {
+                            Cta("Remove", t.mint, Modifier.weight(1f).fillMaxHeight()) {
+                                app.setLimit(cat, null)
+                                editingCat = null
+                            }
+                        } else {
+                            Cta("Cancel", t.card, Modifier.weight(1f).fillMaxHeight()) { editingCat = null }
                         }
-                    }
-                    if (app.limits.containsKey(cat)) {
-                        Cta("Remove budget", t.mint, Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                            app.setLimit(cat, null)
-                            editingCat = null
+                        Cta("Save Budget", t.hero, Modifier.weight(1.4f).fillMaxHeight()) {
+                            if (cat.isNotEmpty() && value > 0) {
+                                app.setLimit(cat, Limit(value, period))
+                                doneMsg = "$cat budget set to ${rs0(value)} (${periods.getValue(period)})"
+                                editingCat = null
+                            }
                         }
                     }
                 }
@@ -717,7 +688,6 @@ fun AutopilotScreen(app: App, showHeader: Boolean = true) {
         }
     }
 
-    // Dialog: Preview Auto-suggested category budgets
     suggestPreview?.let { plan ->
         Dialog({ suggestPreview = null }) {
             Puff(Modifier.fillMaxWidth(), padding = PaddingValues(20.dp)) {
@@ -731,12 +701,14 @@ fun AutopilotScreen(app: App, showHeader: Boolean = true) {
                             T(rs0(lim.amount), 14, bold = true)
                         }
                     }
-                    Cta("Apply all budgets", t.hero, Modifier.fillMaxWidth()) {
-                        plan.forEach { (cat, lim) -> app.setLimit(cat, lim) }
-                        suggestPreview = null
-                        doneMsg = "${plan.size} category budgets saved!"
+                    BtnRow {
+                        Cta("Cancel", t.card, Modifier.weight(1f).fillMaxHeight()) { suggestPreview = null }
+                        Cta("Apply All", t.hero, Modifier.weight(1.4f).fillMaxHeight()) {
+                            plan.forEach { (cat, lim) -> app.setLimit(cat, lim) }
+                            suggestPreview = null
+                            doneMsg = "${plan.size} category budgets saved!"
+                        }
                     }
-                    Cta("Cancel", t.card, Modifier.fillMaxWidth()) { suggestPreview = null }
                 }
             }
         }

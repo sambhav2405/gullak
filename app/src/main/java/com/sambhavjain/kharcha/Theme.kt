@@ -127,16 +127,33 @@ fun T(
 }
 
 @Composable
-fun Chip(text: String, on: Boolean, onClick: () -> Unit) {
+fun Chip(text: String, on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val t = LocalTheme.current
-    Puff(color = if (on) t.ink else t.card, radius = 99.dp, onClick = onClick, padding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)) {
-        T(text, 13, color = if (on) t.card else t.ink, bold = on)
+    Puff(modifier.defaultMinSize(minHeight = 36.dp), color = if (on) t.ink else t.card, radius = 99.dp, onClick = onClick, padding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
+        T(text, 13, Modifier.align(Alignment.Center), color = if (on) t.card else t.ink, bold = on, lines = 1, center = true)
     }
 }
 
 @Composable
 fun Cta(text: String, color: Color = LocalTheme.current.hero, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Puff(modifier, color = color, onClick = onClick, padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
-        T(text, 16, Modifier.align(Alignment.Center), color = if (color == LocalTheme.current.hero) LocalTheme.current.onHero else onColor(color), bold = true)
+    val t = LocalTheme.current
+    val ink = when (color) {
+        t.hero -> t.onHero
+        t.card -> t.ink
+        else -> onColor(color)
     }
+    Puff(modifier.defaultMinSize(minHeight = 48.dp), color = color, onClick = onClick, padding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
+        T(text, 14, Modifier.align(Alignment.Center), color = ink, bold = true, lines = 2, center = true)
+    }
+}
+
+/** बगल-बगल के बटन हमेशा बराबर ऊँचाई और एक जैसी दूरी में */
+@Composable
+fun BtnRow(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier.fillMaxWidth().height(IntrinsicSize.Max),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
 }

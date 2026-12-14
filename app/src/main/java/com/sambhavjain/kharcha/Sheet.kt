@@ -83,10 +83,19 @@ fun AddSheet(
                 T(listOfNotNull(if (x.account.isEmpty()) "Cash" else "••${x.account}", whenText(x.time)).joinToString("  "), 12, color = t.onBg.copy(0.7f))
             }
         }
-        if (after != null) Cta("See what happened after this", t.butter, Modifier.fillMaxWidth().padding(bottom = 10.dp), after)
-        if (addExtra != null && x.amount > 0) Cta("Add ${money(x.amount)} to extra budget (Movie/Pocket)", t.mint, Modifier.fillMaxWidth().padding(bottom = 10.dp), addExtra)
-        if (skip != null && x.amount < 0) Cta(if (x.skip) "Count it in monthly budget again" else "Separate money (Don't cut budget — Rent/Movie)",
-            t.mint, Modifier.fillMaxWidth().padding(bottom = 10.dp)) { skip(!x.skip) }
+        val hasSkip = skip != null && x.amount < 0
+        val hasExtra = addExtra != null && x.amount > 0
+        if (after != null || hasSkip || hasExtra) {
+            BtnRow(Modifier.padding(bottom = 10.dp)) {
+                if (after != null) Cta("Live Hisab After", t.butter, Modifier.weight(1f).fillMaxHeight(), after)
+                if (hasExtra) Cta("+ Extra Budget", t.mint, Modifier.weight(1f).fillMaxHeight(), addExtra!!)
+                if (hasSkip) Cta(
+                    if (x.skip) "Count in Budget" else "Separate Money",
+                    t.mint,
+                    Modifier.weight(1f).fillMaxHeight()
+                ) { skip!!(!x.skip) }
+            }
+        }
         Field(note, { note = it; editedNote = true }, "Add a note (optional)")
         @OptIn(ExperimentalLayoutApi::class)
         FlowRow(Modifier.fillMaxWidth().padding(vertical = 4.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {

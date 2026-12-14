@@ -87,10 +87,10 @@ private fun BudgetCard(budget: Long, alerts: Set<Int>, set: (Long, Set<Int>) -> 
                     Chip("$p%", p in alerts) { set(rupees * 100, if (p in alerts) alerts - p else alerts + p) }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), verticalAlignment = Alignment.CenterVertically) {
                 Field(custom, { custom = it.filter(Char::isDigit).take(3) }, "Other %, e.g. 65", number = true, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(10.dp))
-                Cta("Add", t.butter) { custom.toIntOrNull()?.takeIf { it in 1..200 }?.let { set(rupees * 100, alerts + it); custom = "" } }
+                Cta("Add", t.butter, Modifier.padding(bottom = 8.dp).fillMaxHeight()) { custom.toIntOrNull()?.takeIf { it in 1..200 }?.let { set(rupees * 100, alerts + it); custom = "" } }
             }
             if (rupees > 0 && alerts.isNotEmpty()) T("With ${money(rupees * 100)}: " + alerts.sorted().joinToString(", ") { "$it% at ${money(rupees * it)}" }, 13, Modifier.padding(vertical = 8.dp), bold = true)
             Cta(if (rupees * 100 == budget) (if (budget > 0) "Budget saved" else "Budget is off") else "Save budget", modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { set(rupees * 100, alerts); done = true }
@@ -107,7 +107,8 @@ class SettingsActions(
     val payGuardOn: Boolean = false, val setPayGuard: (Boolean) -> Unit = {}, val payGuardAccess: () -> Unit = {}, val testPayGuard: () -> Unit = {},
     val isGuardEnabled: Boolean = false,
     val smsFloor: Long = 0L, val deleteBefore: (Long) -> Unit = {}, val retentionDays: Int = 0, val setRetentionDays: (Int) -> Unit = {},
-    val restoreYearSms: () -> Unit = {}, val openTour: () -> Unit = {}
+    val restoreYearSms: () -> Unit = {}, val openTour: () -> Unit = {},
+    val appLockOn: Boolean = false, val setAppLock: (Boolean) -> Unit = {}
 )
 
 @Composable
@@ -120,9 +121,9 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
         Heading(p.title)
         ThemeSample(p, Modifier.fillMaxWidth().height(520.dp))
         T("Scroll to explore. This is sample data.", 12, Modifier.padding(vertical = 8.dp), color = t.onBg)
-        Row(Modifier.fillMaxWidth()) {
-            Cta("Back", t.card, Modifier.weight(1f).padding(end = 10.dp)) { preview = null }
-            Cta(if (p.id == current.id) "In use" else "Apply", modifier = Modifier.weight(1f)) { act.apply(p); preview = null }
+        BtnRow {
+            Cta("Back", t.card, Modifier.weight(1f).fillMaxHeight()) { preview = null }
+            Cta(if (p.id == current.id) "In use" else "Apply", t.hero, Modifier.weight(1f).fillMaxHeight()) { act.apply(p); preview = null }
         }
         return
     }
@@ -137,14 +138,19 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
             T("Play ▶", 14, color = ink, bold = true)
         }
     }
-    Heading("Bank SMS")
-    Cta("Scan SMS (keeps deleted hidden)", t.butter, Modifier.fillMaxWidth(), act.rescan)
-    if (!permitted) Cta("Allow SMS access", t.mint, Modifier.fillMaxWidth().padding(top = 10.dp), act.grant)
-    Heading("Statements & shop names")
+    var pendingDeleteCutoff by remember { mutableStateOf<Long?>(null) }
+    var confirmYearRestore by remember { mutableStateOf(false) }
+
+    Heading("SMS & Statements")
     Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-        Column {
-            T("Import any bank, ATM, card, or UPI PDF (even without UPI). Protected PDFs ask for a password, and all payments merge automatically.", 13, Modifier.padding(bottom = 10.dp), color = t.dim)
-            Cta("Import statement PDF", t.butter, Modifier.fillMaxWidth(), act.statement)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            T("Import any bank, ATM, card, or UPI PDF (protected PDFs ask password), or re-scan Bank SMS.", 13, color = t.dim)
+            Cta("Import Statement PDF", t.butter, Modifier.fillMaxWidth(), act.statement)
+            BtnRow {
+                Cta("Scan SMS", t.mint, Modifier.weight(1f).fillMaxHeight(), act.rescan)
+                Cta("Restore 1-Yr", t.card, Modifier.weight(1f).fillMaxHeight()) { confirmYearRestore = true }
+            }
+            if (!permitted) Cta("Allow SMS Access", t.hero, Modifier.fillMaxWidth(), act.grant)
         }
     }
     Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp), onClick = act.listenerSettings) {
@@ -157,7 +163,7 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
         }
     }
     Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp), onClick = act.payGuardAccess) {
-        Column {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     T("Pay alert on opening UPI / Bank app", 15, bold = true)
@@ -165,28 +171,28 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
                 }
                 T(if (act.isGuardEnabled) "On" else "Setup", 14, color = t.accent, bold = true)
             }
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.spacedBy(8.dp)) {
-                Chip(if (act.payGuardOn) "Alerts active ✓" else "Alerts paused", act.payGuardOn) { act.setPayGuard(!act.payGuardOn) }
-                Chip("Test alert", false) { act.testPayGuard() }
+            BtnRow {
+                Cta(if (act.payGuardOn) "Alerts Active ✓" else "Alerts Paused", if (act.payGuardOn) t.mint else t.card, Modifier.weight(1f).fillMaxHeight()) { act.setPayGuard(!act.payGuardOn) }
+                Cta("Test Alert", t.butter, Modifier.weight(1f).fillMaxHeight()) { act.testPayGuard() }
             }
         }
     }
     Heading("Start fresh & clean old history")
     Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-        Column {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             T(
                 if (act.trackFrom > 0L) "Tracking budget & limits since ${fmt("d MMM yyyy", act.trackFrom)}. Older SMS are still kept in History."
-                else "Purani khichdi nahi edit karni? Track fresh from today, or auto-guess old unnamed payments.",
+                else "Start counting budgets fresh from today or any custom date.",
                 13, color = t.dim
             )
-            Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
-                Cta("Track from today", t.mint, Modifier.weight(1f)) {
+            BtnRow {
+                Cta("Track Today", t.mint, Modifier.weight(1f).fillMaxHeight()) {
                     val cal = java.util.Calendar.getInstance().apply {
                         set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
                     }
                     act.setTrackFrom(cal.timeInMillis)
                 }
-                Cta("Pick date", t.butter, Modifier.weight(1f)) {
+                Cta("Pick Date", t.butter, Modifier.weight(1f).fillMaxHeight()) {
                     val c = java.util.Calendar.getInstance().apply { if (act.trackFrom > 0) timeInMillis = act.trackFrom }
                     android.app.DatePickerDialog(context, { _, y, m, d ->
                         val picked = java.util.Calendar.getInstance().apply { set(y, m, d, 0, 0, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis
@@ -194,26 +200,21 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
                     }, c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH), c.get(java.util.Calendar.DAY_OF_MONTH)).show()
                 }
             }
-            if (act.trackFrom > 0L) Cta("Show all history in budget again", t.card, Modifier.fillMaxWidth().padding(top = 8.dp)) { act.setTrackFrom(0L) }
-            Cta("Auto-guess old unnamed payments", t.card, Modifier.fillMaxWidth().padding(top = 8.dp), act.guessOld)
+            if (act.trackFrom > 0L) Cta("Show all history in budget again", t.card, Modifier.fillMaxWidth()) { act.setTrackFrom(0L) }
         }
     }
-    var pendingDeleteCutoff by remember { mutableStateOf<Long?>(null) }
-    var confirmYearRestore by remember { mutableStateOf(false) }
     Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
         Column {
             T("Delete old history (won't come back on sync)", 15, bold = true)
             T(
                 if (act.smsFloor > 0L) "Locked before ${fmt("d MMM yyyy", act.smsFloor)} — normal sync keeps it deleted."
-                else "Jaise 1 Dec se pehle ka data hataana ho: delete karne par normal sync mein wapas nahi aayega.",
+                else "Permanently remove older entries without re-syncing them.",
                 12, Modifier.padding(top = 3.dp, bottom = 10.dp), color = t.dim
             )
-            val now = System.currentTimeMillis()
-            val mStart = monthStart(now)
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                Cta("Before ${fmt("d MMM", mStart)}", t.butter, Modifier.weight(1f)) { pendingDeleteCutoff = mStart }
-                Cta("Older 30d", t.card, Modifier.weight(1f)) { pendingDeleteCutoff = now - 30L * 86_400_000L }
-                Cta("Pick date", t.card, Modifier.weight(1f)) {
+            val mStart = monthStart(System.currentTimeMillis())
+            BtnRow {
+                Cta("Before ${fmt("d MMM", mStart)}", t.butter, Modifier.weight(1f).fillMaxHeight()) { pendingDeleteCutoff = mStart }
+                Cta("Pick Date", t.card, Modifier.weight(1f).fillMaxHeight()) {
                     val c = java.util.Calendar.getInstance()
                     android.app.DatePickerDialog(context, { _, y, m, d ->
                         pendingDeleteCutoff = java.util.Calendar.getInstance().apply { set(y, m, d, 0, 0, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis
@@ -221,12 +222,11 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
                 }
             }
             T("Auto-delete older than:", 12, Modifier.padding(top = 10.dp), bold = true)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp), Arrangement.spacedBy(8.dp)) {
-                listOf(0 to "Keep all", 30 to "30 days", 90 to "90 days", 180 to "180 days").forEach { (d, label) ->
-                    Chip(label, act.retentionDays == d) { act.setRetentionDays(d) }
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), Arrangement.spacedBy(6.dp)) {
+                listOf(0 to "Keep all", 30 to "30d", 90 to "90d", 180 to "180d").forEach { (d, label) ->
+                    Chip(label, act.retentionDays == d, Modifier.weight(1f)) { act.setRetentionDays(d) }
                 }
             }
-            Cta("Bring back last 1-year SMS", t.mint, Modifier.fillMaxWidth().padding(top = 10.dp)) { confirmYearRestore = true }
         }
     }
     pendingDeleteCutoff?.let { cut ->
@@ -235,9 +235,9 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
                 Column {
                     T("Delete history before ${fmt("d MMM yyyy", cut)}?", 17, bold = true)
                     T("Is date se purane saare transactions delete ho jayenge aur regular SMS sync mein wapas nahi aayenge.", 13, Modifier.padding(vertical = 8.dp), color = t.dim)
-                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                        Cta("Cancel", t.card, Modifier.weight(1f)) { pendingDeleteCutoff = null }
-                        Cta("Delete", t.hero, Modifier.weight(1f)) { act.deleteBefore(cut); pendingDeleteCutoff = null }
+                    BtnRow {
+                        Cta("Cancel", t.card, Modifier.weight(1f).fillMaxHeight()) { pendingDeleteCutoff = null }
+                        Cta("Delete", t.hero, Modifier.weight(1f).fillMaxHeight()) { act.deleteBefore(cut); pendingDeleteCutoff = null }
                     }
                 }
             }
@@ -249,9 +249,9 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
                 Column {
                     T("Bring back 1-year SMS?", 17, bold = true)
                     T("Aapke phone ke SMS inbox se pichle 1 saal ke bank SMS wapas import kiye jayenge.", 13, Modifier.padding(vertical = 8.dp), color = t.dim)
-                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                        Cta("Cancel", t.card, Modifier.weight(1f)) { confirmYearRestore = false }
-                        Cta("Bring back", t.mint, Modifier.weight(1f)) { confirmYearRestore = false; act.restoreYearSms() }
+                    BtnRow {
+                        Cta("Cancel", t.card, Modifier.weight(1f).fillMaxHeight()) { confirmYearRestore = false }
+                        Cta("Bring back", t.mint, Modifier.weight(1f).fillMaxHeight()) { confirmYearRestore = false; act.restoreYearSms() }
                     }
                 }
             }
@@ -296,13 +296,26 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
             }
         }
     }
-    Heading("Privacy and data")
-    Puff(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-        T("Internet is used only to check GitHub releases for app updates. Cloud backup is off. Your notes, UPI names, categories and rules stay through app updates. Uninstalling the app or clearing its data deletes them.", 13)
+    Heading("Privacy, lock & data")
+    Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp), onClick = { act.setAppLock(!act.appLockOn) }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                T("App Lock (Fingerprint / PIN)", 15, bold = true)
+                T("Ask device lock every time Gullak opens", 12, color = t.dim)
+            }
+            T(if (act.appLockOn) "On" else "Off", 14, color = t.accent, bold = true)
+        }
     }
-    Cta("Check for update", t.butter, Modifier.fillMaxWidth().padding(bottom = 10.dp), act.checkUpdate)
-    Cta("Backup everything (JSON)", t.mint, Modifier.fillMaxWidth().padding(bottom = 10.dp), act.backup)
-    Cta("Restore from backup", t.card, Modifier.fillMaxWidth().padding(bottom = 10.dp), act.restore)
-    Cta("Export to CSV", t.card, Modifier.fillMaxWidth(), act.export)
+    Puff(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+        T("Internet is used only to check GitHub releases for app updates. Cloud backup is off. Your notes, UPI names, categories and rules stay through app updates.", 13)
+    }
+    BtnRow(Modifier.padding(bottom = 10.dp)) {
+        Cta("Backup (JSON)", t.mint, Modifier.weight(1f).fillMaxHeight(), act.backup)
+        Cta("Restore", t.card, Modifier.weight(1f).fillMaxHeight(), act.restore)
+    }
+    BtnRow {
+        Cta("Export CSV", t.card, Modifier.weight(1f).fillMaxHeight(), act.export)
+        Cta("Check Update", t.butter, Modifier.weight(1f).fillMaxHeight(), act.checkUpdate)
+    }
     T("The exported file is not encrypted. Keep it somewhere safe.", 12, Modifier.padding(top = 8.dp), color = t.onBg)
 }

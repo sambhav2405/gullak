@@ -132,27 +132,25 @@ fun PlanCard(app: App) {
     }
 }
 
-/** Insights के ऊपर: इस महीने का plan और पूरा analysis */
+/** Insights के ऊपर: इस महीने का plan */
 @Composable
 fun PlanSummary(app: App) {
     val spentNow = total(app.txs.filter { it.time >= monthStart(System.currentTimeMillis()) })
     Puff(Modifier.fillMaxWidth(), onClick = { app.go("analysis") }) {
         Column {
-            PlanHeader(spentNow, app.budget)
-            Cta("Open full analysis", modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) { app.go("analysis") }
+            PlanHeader(spentNow, app.effectiveBudget)
+            Cta("Open monthly report", modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) { app.go("analysis") }
         }
     }
 }
 
-/** इस हफ़्ते बनाम पिछला, कम से कम लिखा हुआ; फिर category limit */
+/** इस हफ़्ते बनाम पिछला — कम शब्दों में साफ़ तुलना */
 @Composable
 fun SavingsSection(app: App) {
     val t = LocalTheme.current
     val w = remember(app.txs) { weekly(app.txs, System.currentTimeMillis()) }
-    var editing by remember { mutableStateOf<String?>(null) }
-    var saved by remember { mutableStateOf("") }
 
-    Heading("This week")
+    Heading("This week vs last")
     Puff(Modifier.fillMaxWidth()) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -180,44 +178,6 @@ fun SavingsSection(app: App) {
             }
         }
     }
-
-    Heading("Category limits")
-    Puff(Modifier.fillMaxWidth(), padding = PaddingValues(16.dp, 12.dp)) {
-        Column {
-            app.limits.forEach { (name, limit) ->
-                Puff(Modifier.fillMaxWidth().padding(top = 8.dp), onClick = { editing = name }, radius = 16.dp, padding = PaddingValues(10.dp, 0.dp, 10.dp, 10.dp)) {
-                    LimitRow(app, name, limit)
-                }
-            }
-            Cta("Add a limit", t.butter, Modifier.fillMaxWidth().padding(top = 12.dp)) { editing = "" }
-        }
-    }
-
-    editing?.let { start ->
-        var name by remember { mutableStateOf(start) }
-        var period by remember { mutableStateOf(app.limits[start]?.period ?: "1M") }
-        var rupees by remember { mutableStateOf(app.limits[start]?.let { (it.amount / 100).toString() }.orEmpty()) }
-        Dialog({ editing = null }) {
-            Puff(Modifier.fillMaxWidth(), padding = PaddingValues(20.dp)) {
-                Column {
-                    T("Category limit", 18, bold = true)
-                    ChipRow(ranked(app.cats.filter { it !in listOf("Income", "Refund", "Loan") }, app.txs), name) { name = it }
-                    ChipRow(periods.values.toList(), periods.getValue(period)) { label -> period = periods.entries.first { it.value == label }.key }
-                    Field(rupees, { rupees = it.filter(Char::isDigit).take(7) }, "Limit in ₹", number = true)
-                    val value = (rupees.toLongOrNull() ?: 0) * 100
-                    Cta("Save limit", modifier = Modifier.fillMaxWidth()) {
-                        if (name.isNotEmpty() && value > 0) {
-                            app.setLimit(name, Limit(value, period)); editing = null
-                            saved = "$name: ${rs(value)} for ${periods.getValue(period)}"
-                        }
-                    }
-                    if (start.isNotEmpty()) Cta("Remove limit", t.mint, Modifier.fillMaxWidth().padding(top = 8.dp)) { app.setLimit(start, null); editing = null }
-                    if (name.isEmpty() || value == 0L) T("Pick a category and enter an amount.", 12, Modifier.padding(top = 8.dp), color = t.dim)
-                }
-            }
-        }
-    }
-    if (saved.isNotEmpty()) DonePopup("Limit saved", saved) { saved = "" }
 }
 
 /** पूरा analysis: महीना चुनो, plan, खाना/रहना, हर हफ़्ता, क्या बढ़ा क्या घटा, और बना-बनाया plan */
