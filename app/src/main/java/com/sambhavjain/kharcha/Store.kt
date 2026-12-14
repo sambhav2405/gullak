@@ -125,31 +125,43 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
         writableDatabase.insert("payee", null, ContentValues().apply { put("upi", party); put("name", name); put("category", category) })
     }
 
-    class Report(val total: Int, val matched: Int, val named: Int, val missed: List<Entry>, val older: List<Entry>, val sorted: Int)
+    class Report(val total: Int, val matched: Int, val named: Int, val missed: List<Entry>, val older: List<Entry>, val sorted: Int, val hasSms: Boolean = true)
 
     /** statement के UTR को SMS के Ref से मिलाओ: UPI id को नाम दो और छूटे payments बताओ. आपका रखा नाम नहीं बदलता। */
     @Synchronized fun applyStatement(entries: List<Entry>): Report {
-        val byRef = entries.associateBy { it.ref }
+        val byRef = entries.associateBy { it.ref to (it.amount >= 0) }
         val known = names().toMutableMap()
         val txs = txs()
         var named = 0
         quiet = true
         try {
             for (t in txs) {
-                val e = byRef[t.ref] ?: continue
+                val sign = t.amount >= 0
+                val e = byRef[t.ref to sign] ?: byRef["${t.ref}-REV" to sign] ?: byRef["CRA-${t.ref}" to sign] ?: continue
+                val patch = ContentValues()
                 if (t.party.isEmpty() && e.name.isNotEmpty()) {
-                    writableDatabase.update("tx", ContentValues().apply { put("party", e.name) }, "id=?", arrayOf("${t.id}"))
+                    patch.put("party", e.name)
                     named++
-                } else if (t.party.isNotEmpty() && '@' in t.party && findName(known, t.party) == null) {
+                } else if (t.source == "statement" && '@' !in t.party && ' ' !in t.party && '@' !in e.name && ' ' in e.name) {
+                    patch.put("party", e.name)
+                    named++
+                } else if (t.party.isNotEmpty() && '@' in t.party && findName(known, t.party) == null &&
+                    '@' !in e.name && !t.party.startsWith(e.name, true) && !e.name.startsWith("ATM ", true) && e.name != "UPI Reversal"
+                ) {
                     setName(t.party, e.name); known[t.party.lowercase()] = e.name; named++
                 }
+                val sameAcc = t.account.isEmpty() || e.account.isEmpty() || sameAccount(t.account, e.account)
+                if (t.balance == null && e.balance != null && sameAcc) patch.put("balance", e.balance)
+                if (e.account.length > t.account.length && (t.account.isEmpty() || sameAccount(t.account, e.account))) patch.put("account", e.account)
+                if (patch.size() > 0) writableDatabase.update("tx", patch, "id=?", arrayOf("${t.id}"))
             }
         } finally { quiet = false; changed() }
         val sorted = autoSort()
         val missing = notInApp(entries, txs)
         // पहले SMS से पुरानी entries "छूटी हुई" नहीं, बस पुराना इतिहास हैं
-        val since = txs.filter { it.source == "sms" }.minOfOrNull { it.time } ?: Long.MAX_VALUE
-        return Report(entries.size, entries.size - missing.size, named, missing.filter { it.time >= since }, missing.filter { it.time < since }, sorted)
+        val smsTxs = txs.filter { it.source == "sms" }
+        val since = smsTxs.minOfOrNull { it.time } ?: Long.MAX_VALUE
+        return Report(entries.size, entries.size - missing.size, named, missing.filter { it.time >= since }, missing.filter { it.time < since }, sorted, smsTxs.isNotEmpty())
     }
 
     fun addEntries(entries: List<Entry>): Int {
@@ -162,8 +174,13 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
                 val acc = if (e.account.length in 1..3) fullAccounts.filter { it.endsWith(e.account) }.singleOrNull() ?: e.account else e.account
                 val party = upiByName[e.name.lowercase()] ?: e.name
                 val guess = nameCategory(e.name).ifEmpty { "Other" }
+                val cat = when {
+                    e.amount > 0 && (e.name.contains("refund", true) || e.name.contains("reversal", true)) -> "Refund"
+                    e.amount > 0 -> "Income"
+                    else -> payeeCategory(party).ifEmpty { guess }
+                }
                 val t = Tx(time = e.time, amount = e.amount, account = acc, party = party, ref = e.ref,
-                    category = if (e.amount > 0) "Income" else payeeCategory(party).ifEmpty { guess }, source = "statement")
+                    balance = e.balance, category = cat, source = "statement")
                 if (add(t, "$acc:${e.amount}:${e.ref}") != null) added++
             }
         } finally { quiet = false; changed() }
@@ -196,7 +213,7 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
                 // statement से पहले जुड़ा था; अब SMS आया तो balance और UPI id भर दो
                 if (old.source == "statement" && t.source == "sms") {
                     writableDatabase.update("tx", ContentValues().apply {
-                        put("balance", t.balance); put("party", t.party.ifEmpty { old.party }); put("source", "sms")
+                        t.balance?.let { put("balance", it) }; put("party", t.party.ifEmpty { old.party }); put("source", "sms")
                         if (t.account.isNotEmpty() && old.account.length < t.account.length) put("account", t.account)
                     }, "id=?", arrayOf("${old.id}"))
                     if (old.party.isNotEmpty() && t.party.isNotEmpty() && findName(names(), t.party) == null) setName(t.party, old.party)

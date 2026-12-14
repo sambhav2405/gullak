@@ -86,14 +86,20 @@ private fun week(txs: List<Tx>) = buckets(txs, shift(startOfDay(System.currentTi
 fun Heading(text: String) = T(text, 19, Modifier.padding(top = 20.dp, bottom = 10.dp), color = LocalTheme.current.onBg, bold = true)
 
 @Composable
-fun Field(value: String, onValue: (String) -> Unit, hint: String, number: Boolean = false, modifier: Modifier = Modifier) {
+fun Field(value: String, onValue: (String) -> Unit, hint: String, number: Boolean = false, modifier: Modifier = Modifier, password: Boolean = false) {
     val t = LocalTheme.current
     OutlinedTextField(
         value, onValue, modifier.fillMaxWidth().padding(bottom = 8.dp), singleLine = true,
         placeholder = { T(hint, 14, color = t.dim) }, shape = RoundedCornerShape(16.dp),
         keyboardOptions = KeyboardOptions(
-            keyboardType = if (number) KeyboardType.Decimal else KeyboardType.Text,
-            capitalization = if (number) KeyboardCapitalization.None else KeyboardCapitalization.Sentences),
+            keyboardType = when {
+                number -> KeyboardType.Decimal
+                password -> KeyboardType.Password
+                else -> KeyboardType.Text
+            },
+            capitalization = if (number || password) KeyboardCapitalization.None else KeyboardCapitalization.Sentences,
+            autoCorrectEnabled = !password
+        ),
         colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = t.card, unfocusedContainerColor = t.card, focusedTextColor = t.ink,
             unfocusedTextColor = t.ink, cursorColor = t.accent, focusedBorderColor = t.accent, unfocusedBorderColor = t.ink.copy(0.15f))
     )

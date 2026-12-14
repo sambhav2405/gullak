@@ -194,7 +194,7 @@ fun findName(names: Map<String, String>, party: String): String? {
     return names.entries.filter { it.key.startsWith(p) }.map { it.value }.distinct().singleOrNull()
 }
 
-data class Entry(val ref: String, val name: String, val amount: Long, val time: Long, val account: String)
+data class Entry(val ref: String, val name: String, val amount: Long, val time: Long, val account: String, val balance: Long? = null)
 
 private val dateLine = Regex("""^([A-Z][a-z]{2,8}) (\d{1,2}), (\d{4})""")
 private val clock = Regex("""\b(\d{1,2}:\d{2})(?::\d{2})?\s*([ap]m)\b""", RegexOption.IGNORE_CASE)
@@ -229,15 +229,29 @@ private val paytmPlainAmtRe = Regex("""^(?:Rs\.?|₹|INR)\s*([0-9][0-9,]*(?:\.\d
 private val paytmAccRe = Regex("""(?:-\s*|[Xx*]+)(\d{2,4})\s*$""")
 private val paytmStopRe = Regex("""^(?:UPI\s*ID|UPI\s*Ref\s*No|Ref\s*No|Order\s*ID|Transaction\s*ID|Note\s*:|Tag\s*:|Page\s+\d+\s+of\s+\d+|Powered\s+by|For\s+any\s+queries|Contact\s+Us|Passbook\s+Payments|All\s+payments\s+done|Date\s*&|Transaction\s+Details)""", RegexOption.IGNORE_CASE)
 
+private val bobHeaderRe = Regex("""WITHDRAWAL\s*\(DR\).*?DEPOSIT\s*\(CR\)""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+private val bobAccRe = Regex("""(?:SAVINGS|CURRENT|OD|CC)?\s*ACCOUNT\s*[-:]?\s*[Xx*]*(\d{4,})""", RegexOption.IGNORE_CASE)
+private val bobDateStartRe = Regex("""^(\d{2}-\d{2}-\d{4})(?:\s+(.*))?$""")
+private val bobRowEndRe = Regex("""^(.*?)\s*([0-9][0-9,]*\.\d{2})\s+(Cr|Dr)\s*$""", RegexOption.IGNORE_CASE)
+private val bobAmtEndRe = Regex("""^(.*?)\s*([0-9][0-9,]*\.\d{2})\s*$""")
+private val bobFooterRe = Regex("""^(?:Page\s+\d+\s*\||https?://.*bankofbaroda|Customer\s+Care|Cyber\s+Crime\s+Helpline|ABBREVIATIONS|Account\s+Related\s+Other\s+Information)""", RegexOption.IGNORE_CASE)
+private val bobUpiRe = Regex("""^UPI/(\d{6,})/(\d{2}:\d{2}:\d{2})/(.*)$""", RegexOption.IGNORE_CASE)
+private val bobNeftRe = Regex("""^(?:NEFT|IMPS|RTGS)[-/\s]+([A-Za-z0-9]{4,})[-/\s]+(.+)$""", RegexOption.IGNORE_CASE)
+private val bobCraRe = Regex("""^CRA/(\d{6,})/(\d{2}-\d{2}-\d{4})$""", RegexOption.IGNORE_CASE)
+private val bobAtmRe = Regex("""^ATM/CASH/([^/]+)/.*$""", RegexOption.IGNORE_CASE)
+
 private fun cleanName(s: String) = s.replace(Regex("""\s+"""), " ").trim(' ', ',').take(40)
 
 fun parseStatement(text: String): List<Entry> = when {
+    bobHeaderRe.containsMatchIn(text) -> parseBobStatement(text)
     gpayRefRe.containsMatchIn(text) || gpayRefHeadRe.containsMatchIn(text) -> parseGPayStatement(text)
     paytmRefRe.containsMatchIn(text) || paytmRefHeadRe.containsMatchIn(text) ||
         text.contains("Passbook Payments History", true) || text.contains("Paytm Statement", true) -> parsePaytmStatement(text)
     else -> parsePhonePeStatement(text)
         .ifEmpty { parseGPayStatement(text) }
         .ifEmpty { parsePaytmStatement(text) }
+        .ifEmpty { parseBobStatement(text) }
+        .ifEmpty { parseAnyStatement(text) }
 }
 
 private fun parseStatementTime(format: java.text.SimpleDateFormat, date: String, time: String): Long =
@@ -519,13 +533,536 @@ private fun parsePhonePeStatement(text: String): List<Entry> {
     return out.distinctBy { it.ref }
 }
 
+private data class BobRow(
+    val date: String, val exactTime: Long?, val ref: String, val name: String,
+    val amount: Long, val account: String, val balance: Long
+)
+
+/** Bank of Baroda statement का text -> entries. running balance से DR/CR तय होता है। */
+private fun parseBobStatement(text: String): List<Entry> {
+    val account = bobAccRe.find(text)?.groupValues?.get(1)?.takeLast(4).orEmpty()
+    val dateFmt = java.text.SimpleDateFormat("dd-MM-yyyy HH:mm:ss", java.util.Locale.ENGLISH)
+    val rows = mutableListOf<BobRow>()
+    var inTable = false
+    var prevBal: Long? = null
+    var curDate = ""
+    val parts = mutableListOf<String>()
+
+    fun finishRow(bal: Long) {
+        val joinedAll = parts.joinToString(" ").trim()
+        if (joinedAll.equals("Opening Balance", true)) {
+            prevBal = bal
+            return
+        }
+        if (joinedAll.equals("Closing Balance", true) || parts.isEmpty()) return
+        val last = parts.last().trimEnd()
+        val amtMatch = bobAmtEndRe.find(last) ?: return
+        val amt = paise(amtMatch.groupValues[2]) ?: return
+        if (amt <= 0) return
+        val head = amtMatch.groupValues[1].trimEnd()
+        if (head.isEmpty()) parts.removeAt(parts.lastIndex) else parts[parts.lastIndex] = head
+
+        val narration = buildString {
+            for (p in parts) {
+                if (isEmpty()) append(p)
+                else {
+                    val cur = toString()
+                    val codeWrap = cur.startsWith("UPI/", true) || cur.startsWith("ATM/", true) || cur.startsWith("CRA/", true)
+                    if (codeWrap || endsWith(' ')) append(p.trimStart())
+                    else append(' ').append(p.trimStart())
+                }
+            }
+        }.trim().replace(Regex("""\s+"""), " ")
+        if (narration.isEmpty()) return
+
+        val signed = when {
+            prevBal != null && prevBal!! - amt == bal -> -amt
+            prevBal != null && prevBal!! + amt == bal -> amt
+            narration.contains("REVERSAL", true) || narration.startsWith("CRA/", true) || narration.contains("Int.Pd", true) -> amt
+            else -> -amt
+        }
+        prevBal = bal
+
+        var clock = ""
+        val ref: String
+        val name: String
+        val upi = bobUpiRe.matchEntire(narration)
+        if (upi != null) {
+            val r = upi.groupValues[1]
+            clock = upi.groupValues[2]
+            val tail = upi.groupValues[3]
+            if (tail.startsWith("REVERSAL", true)) {
+                ref = "$r-REV"
+                name = "UPI Reversal"
+            } else if (tail.startsWith("UPI/", true)) {
+                ref = r
+                name = tail.substring(4).substringBefore('/').trim().take(40).ifEmpty { "UPI" }
+            } else {
+                ref = r
+                name = tail.substringBefore('/').trim().take(40).ifEmpty { "UPI" }
+            }
+        } else {
+            val cra = bobCraRe.matchEntire(narration)
+            val neft = bobNeftRe.matchEntire(narration)
+            val atm = bobAtmRe.matchEntire(narration)
+            when {
+                cra != null -> { ref = "CRA-${cra.groupValues[1]}"; name = "Refund / Reversal" }
+                neft != null -> { ref = neft.groupValues[1]; name = cleanName(neft.groupValues[2]) }
+                atm != null -> { ref = "ATM-${atm.groupValues[1]}-$curDate-$bal"; name = "ATM Cash" }
+                narration.contains("Int.Pd", true) -> { ref = "BOB-$curDate-$bal-${rows.size}"; name = "Bank Interest" }
+                else -> { ref = "BOB-$curDate-$bal-${rows.size}"; name = cleanName(narration) }
+            }
+        }
+
+        val exact = if (clock.isNotEmpty()) runCatching { dateFmt.parse("$curDate $clock")!!.time }.getOrNull() else null
+        rows += BobRow(curDate, exact, ref, name, signed, account, bal)
+    }
+
+    for (raw in text.lines()) {
+        val line = raw.trimStart()
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) continue
+        if (trimmed.equals("BALANCE", true) || bobHeaderRe.containsMatchIn(trimmed) || trimmed.contains("Opening Balance", true)) {
+            inTable = true
+            if (trimmed.equals("BALANCE", true)) continue
+        }
+        if (!inTable) continue
+        if (curDate.isEmpty()) {
+            if (bobFooterRe.containsMatchIn(trimmed)) {
+                inTable = false
+                continue
+            }
+            val dm = bobDateStartRe.find(line.trimEnd { it == '\r' }) ?: continue
+            curDate = dm.groupValues[1]
+            val rest = dm.groupValues[2]
+            if (rest.isNotBlank()) {
+                val end = bobRowEndRe.find(rest)
+                if (end != null) {
+                    if (end.groupValues[1].isNotBlank()) parts += end.groupValues[1]
+                    val b = paise(end.groupValues[2])?.let { if (end.groupValues[3].equals("Dr", true)) -it else it }
+                    if (b != null) finishRow(b)
+                    curDate = ""
+                    parts.clear()
+                } else {
+                    parts += rest
+                }
+            }
+        } else {
+            if (bobFooterRe.containsMatchIn(trimmed)) {
+                curDate = ""
+                parts.clear()
+                inTable = false
+                continue
+            }
+            val end = bobRowEndRe.find(line)
+            if (end != null) {
+                if (end.groupValues[1].isNotBlank()) parts += end.groupValues[1]
+                val b = paise(end.groupValues[2])?.let { if (end.groupValues[3].equals("Dr", true)) -it else it }
+                if (b != null) finishRow(b)
+                curDate = ""
+                parts.clear()
+            } else {
+                parts += line
+            }
+        }
+    }
+
+    if (rows.isEmpty()) return emptyList()
+    val out = ArrayList<Entry>(rows.size)
+    val resolved = LongArray(rows.size)
+    for (i in rows.indices) {
+        val r = rows[i]
+        val dayStart = runCatching { dateFmt.parse("${r.date} 00:00:00")!!.time }.getOrDefault(0L)
+        if (dayStart <= 0L) continue
+        var t = r.exactTime
+        if (t != null) {
+            if (r.ref.endsWith("-REV") && i > 0 && rows[i - 1].date == r.date && resolved[i - 1] >= t) {
+                t = resolved[i - 1] + 1000L
+            }
+        } else {
+            val prevT = if (i > 0 && rows[i - 1].date == r.date && resolved[i - 1] > 0L) resolved[i - 1] else null
+            val nextT = ((i + 1) until rows.size).firstOrNull { rows[it].date == r.date && rows[it].exactTime != null }?.let { rows[it].exactTime }
+            t = when {
+                prevT != null && nextT != null -> if (nextT > prevT + 2000L) (prevT + nextT) / 2 else prevT + 1000L
+                prevT != null -> minOf(prevT + 60_000L, dayStart + 86_399_000L)
+                nextT != null -> maxOf(dayStart + 60_000L, nextT - 60_000L)
+                else -> dayStart + 12 * 3600_000L
+            }
+        }
+        resolved[i] = t
+        out += Entry(r.ref, r.name, r.amount, t, r.account, r.balance)
+    }
+    return out.distinctBy { it.ref to (it.amount >= 0) }
+}
+
+/* ---------- किसी भी बैंक, ATM या UPI ऐप की PDF के लिए universal parser ---------- */
+
+private val anyDmyNumRe = Regex("""\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})\b""")
+private val anyDmyAlphaRe = Regex("""\b(\d{1,2})[\s,/-]+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*[\s,/-]+['’]?(\d{2,4})\b""", RegexOption.IGNORE_CASE)
+private val anyMdyAlphaRe = Regex("""\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+(\d{1,2}),?\s+(\d{4})\b""", RegexOption.IGNORE_CASE)
+private val anyYmdIsoRe = Regex("""\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b""")
+private val anyClock24Re = Regex("""\b(\d{1,2}:\d{2}(?::\d{2})?)\b(?!\s*[ap]m\b)""", RegexOption.IGNORE_CASE)
+private val anyRangeRe = Regex("""(?:\d{1,2}[-/. ]\w{2,9}[-/. ]\d{2,4}\s*(?:to|[-–])\s*\d{1,2}[-/. ]\w{2,9}[-/. ]\d{2,4}|\bStatement\s+Period\b|\bFrom\s+Date\b)""", RegexOption.IGNORE_CASE)
+private val anyNoiseLineRe = Regex("""^(?:Page\s+\d+\s*(?:of|\|)\s*\d+|Total\s+(?:Withdrawal|Deposit|Debit|Credit|Sent|Received|Amount|Due)|Statement\s+(?:Summary|Period)|Account\s+Summary|Summary\s+of|Minimum\s+(?:Amount\s+)?Due|Credit\s+Limit|Avail(?:able)?\.?\s*(?:Credit|Bal(?:ance)?)|Avl\.?\s*Bal|Customer\s+Care|Cyber\s+Crime|ABBREVIATIONS|https?://|Toll\s+Free)""", RegexOption.IGNORE_CASE)
+private val anyBalRowRe = Regex("""\b(?:Opening\s+Balance|Closing\s+Balance|Brought\s+Forward|Carried\s+Forward|Balance\s+[BC]/F|^[BC]/F\b)""", RegexOption.IGNORE_CASE)
+private val anyAccRe = Regex("""(?:A/?C|Acct?|Account|Card|Savings|Current)\s*(?:No\.?)?\s*[:\-]?\s*[Xx*.\s]*(\d{4,})\b""", RegexOption.IGNORE_CASE)
+private val anyMoneyRe = Regex("""(?:(Dr|Cr|Debit|Credit)\s*)?([+-])?\s*(?:(₹|Rs\.?|INR)\s*)?(?<![\d.])([0-9][0-9,]*(?:\.[0-9]{2})?)(?![\d.])(?!\s*[ap]m\b)(?:\s*\(?\b(Dr|Cr|Debit|Credit)\b\)?)?""", RegexOption.IGNORE_CASE)
+private val anyRefExtractors = listOf(
+    Regex("""\bUPI/(\d{6,})/""", RegexOption.IGNORE_CASE),
+    Regex("""(?:UTR|Ref(?:\s*No)?|RRN|Transaction\s*ID|Txn\s*(?:ID|No)|Order\s*ID)\s*[:.\-#/]?\s*([A-Za-z0-9]{4,})\b""", RegexOption.IGNORE_CASE),
+    Regex("""\b(?:NEFT|IMPS|RTGS)[-/\s*]+([A-Za-z0-9]{6,})\b""", RegexOption.IGNORE_CASE),
+    Regex("""\bChq\.?\s*(?:No\.?)?\s*[:.\-]?\s*(\d{5,})\b""", RegexOption.IGNORE_CASE)
+)
+private val anyCreditRe = Regex("""\b(?:received|credited|credit|deposit(?:ed)?|refund|reversal|cashback|reward|interest|int\.?\s*pd|salary|dividend|reimbursement|payment\s+received|neft\s+cr|imps\s+cr|by\s+transfer|by\s+cash)\b|\bCR/|/CR\b|\bCRA/""", RegexOption.IGNORE_CASE)
+private val anyDebitRe = Regex("""\b(?:paid|sent|debited|debit|withdrawn?|withdrawal|wdl|purchase|pur|spent|atm|pos|emi|charge|charges|fee|bill\s+payment|recharge|to\s+transfer)\b|\bDR/|/DR\b""", RegexOption.IGNORE_CASE)
+
+private data class FlexDate(val time: Long, val key: String, val range: IntRange)
+private data class MoneyTok(val amount: Long, val sign: Int, val drCr: Int, val hasCurrency: Boolean, val range: IntRange)
+private data class AnyRow(
+    val dayTime: Long, val dateKey: String, val exactTime: Long?, val ref: String, val name: String,
+    val amt: Long, val dirHint: Int, val bal: Long?, val isCreditCue: Boolean, val isDebitCue: Boolean
+)
+
+private fun parseFlexDateAt(line: String, startOnly: Boolean): FlexDate? {
+    fun build(yRaw: Int, m: Int, d: Int, range: IntRange): FlexDate? {
+        val y = if (yRaw < 100) 2000 + yRaw else yRaw
+        if (m !in 1..12 || d !in 1..31 || y !in 2000..2099) return null
+        val c = java.util.Calendar.getInstance().apply {
+            clear(); isLenient = false
+            set(y, m - 1, d, 0, 0, 0)
+        }
+        val t = runCatching { c.timeInMillis }.getOrNull() ?: return null
+        return FlexDate(t, "%04d%02d%02d".format(java.util.Locale.US, y, m, d), range)
+    }
+    fun check(rx: Regex, pick: (MatchResult) -> FlexDate?): FlexDate? {
+        val m = rx.find(line) ?: return null
+        if (startOnly && m.range.first != 0) return null
+        return pick(m)
+    }
+    check(anyDmyAlphaRe) { m ->
+        val mon = monthMap[m.groupValues[2].take(3).lowercase()] ?: return@check null
+        build(m.groupValues[3].toInt(), mon, m.groupValues[1].toInt(), m.range)
+    }?.let { return it }
+    check(anyMdyAlphaRe) { m ->
+        val mon = monthMap[m.groupValues[1].take(3).lowercase()] ?: return@check null
+        build(m.groupValues[3].toInt(), mon, m.groupValues[2].toInt(), m.range)
+    }?.let { return it }
+    check(anyYmdIsoRe) { m ->
+        build(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt(), m.range)
+    }?.let { return it }
+    check(anyDmyNumRe) { m ->
+        build(m.groupValues[3].toInt(), m.groupValues[2].toInt(), m.groupValues[1].toInt(), m.range)
+    }?.let { return it }
+    return null
+}
+
+private fun extractClockMillis(s: String, dayTime: Long): Pair<Long?, IntRange?> {
+    clock.find(s)?.let { m ->
+        val fmt = java.text.SimpleDateFormat("yyyyMMdd h:mm a", java.util.Locale.ENGLISH)
+        val dayStr = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.ENGLISH).format(dayTime)
+        val t = runCatching { fmt.parse("$dayStr ${m.groupValues[1]} ${m.groupValues[2].uppercase()}")!!.time }.getOrNull()
+        if (t != null) return t to m.range
+    }
+    anyClock24Re.find(s)?.let { m ->
+        val parts = m.groupValues[1].split(':').mapNotNull { it.toIntOrNull() }
+        if (parts.size >= 2 && parts[0] in 0..23 && parts[1] in 0..59) {
+            val sec = parts.getOrElse(2) { 0 }.coerceIn(0, 59)
+            return (dayTime + ((parts[0] * 3600L + parts[1] * 60L + sec) * 1000L)) to m.range
+        }
+    }
+    return null to null
+}
+
+private fun extractMoneyTokens(s: String): List<MoneyTok> = anyMoneyRe.findAll(s).mapNotNull { m ->
+    val preTag = m.groupValues[1]
+    val signStr = m.groupValues[2]
+    val cur = m.groupValues[3]
+    val num = m.groupValues[4]
+    val postTag = m.groupValues[5]
+    val hasDec = '.' in num
+    val tag = postTag.ifEmpty { preTag }
+    if (cur.isEmpty() && !hasDec && tag.isEmpty()) return@mapNotNull null
+    val p = paise(num) ?: return@mapNotNull null
+    val sign = when (signStr) { "-" -> -1; "+" -> 1; else -> 0 }
+    val drCr = when {
+        tag.startsWith("d", true) -> -1
+        tag.startsWith("c", true) -> 1
+        else -> 0
+    }
+    MoneyTok(p, sign, drCr, cur.isNotEmpty(), m.range)
+}.toList()
+
+private fun cleanAnyNarration(raw: String): String {
+    var s = raw.trim()
+    val upi = Regex("""UPI/\d{6,}/(?:\d{2}:\d{2}:\d{2}/)?(?:UPI/)?([^/\s]+(?:@[^/\s]+)?)""", RegexOption.IGNORE_CASE).find(s)
+    if (upi != null) return upi.groupValues[1].take(40)
+    val xfer = Regex("""\b(?:NEFT|IMPS|RTGS)[-/\s*]+(?:[A-Za-z0-9]{4,}[-/\s*]+)?(.+)$""", RegexOption.IGNORE_CASE).find(s)
+    if (xfer != null) s = xfer.groupValues[1]
+    s = s.replace(Regex("""^(?:Paid\s+to|Sent\s+to|Payment\s+to|Transfer\s+to|Money\s+sent\s+to|Received\s+from|Refund\s+from|Cashback\s+from|TO\s+TRANSFER[-/\s]*|BY\s+TRANSFER[-/\s]*)\s*""", RegexOption.IGNORE_CASE), "")
+    s = s.replace(Regex("""(?:UTR|Ref(?:\s*No)?|RRN|Transaction\s*ID|Txn\s*(?:ID|No)|Order\s*ID)\s*[:.\-#/]?\s*[A-Za-z0-9]{4,}\b""", RegexOption.IGNORE_CASE), "")
+    s = s.replace(Regex("""\b(?:DR|CR|DEBIT|CREDIT)\b""", RegexOption.IGNORE_CASE), "")
+    s = s.replace(Regex("""\s+\d{6,}$"""), "")
+    val cleaned = cleanName(s.trim(' ', '-', '/', ':', ',', '|'))
+    return cleaned.ifEmpty { "Bank Transaction" }
+}
+
+private fun parseAnyStatement(text: String): List<Entry> =
+    parseAnyMultiRow(text).ifEmpty { parseSingleReceipt(text) }
+
+private fun parseAnyMultiRow(text: String): List<Entry> {
+    val account = anyAccRe.find(text)?.groupValues?.get(1)?.takeLast(4).orEmpty()
+    val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    val chunks = mutableListOf<Pair<FlexDate, MutableList<String>>>()
+    var curDate: FlexDate? = null
+    var curLines = mutableListOf<String>()
+
+    fun flushChunk() {
+        val d = curDate ?: return
+        if (curLines.isNotEmpty()) chunks += d to curLines
+        curDate = null
+        curLines = mutableListOf()
+    }
+
+    for (line in lines) {
+        if (anyRangeRe.containsMatchIn(line)) {
+            flushChunk()
+            continue
+        }
+        if (anyNoiseLineRe.containsMatchIn(line)) {
+            if (curDate != null && curLines.any { extractMoneyTokens(it).isNotEmpty() }) flushChunk()
+            continue
+        }
+        val d = parseFlexDateAt(line, startOnly = true)
+        if (d != null) {
+            val rest = line.removeRange(d.range).trim()
+            val curHasMoney = curLines.any { extractMoneyTokens(it).isNotEmpty() }
+            if (curDate != null && !curHasMoney && curLines.isEmpty() && rest.isEmpty()) {
+                continue
+            }
+            if (curDate != null && !curHasMoney && rest.isEmpty() && curLines.lastOrNull()?.endsWith("to", true) == true) {
+                curLines += line
+                continue
+            }
+            flushChunk()
+            curDate = d
+            val afterVal = parseFlexDateAt(rest, startOnly = true)?.let { vd -> rest.removeRange(vd.range).trim() } ?: rest
+            if (afterVal.isNotEmpty()) curLines += afterVal
+        } else if (curDate != null) {
+            curLines += line
+        }
+    }
+    flushChunk()
+    if (chunks.isEmpty()) return emptyList()
+
+    var openingBal: Long? = null
+    val rows = mutableListOf<AnyRow>()
+
+    for ((idx, pair) in chunks.withIndex()) {
+        val (d, rawParts) = pair
+        val joined = rawParts.joinToString(" ").replace(Regex("""\s+"""), " ").trim()
+        if (anyBalRowRe.containsMatchIn(joined)) {
+            val toks = extractMoneyTokens(joined)
+            val b = toks.lastOrNull()?.let { if (it.drCr < 0) -it.amount else it.amount }
+            if (joined.contains("Opening", true) || joined.contains("Brought", true) || joined.contains("B/F", true)) {
+                if (openingBal == null && b != null) openingBal = b
+            }
+            continue
+        }
+
+        val (exactTime, clockRange) = extractClockMillis(joined, d.time)
+        val noClock = if (clockRange != null) joined.removeRange(clockRange).replace(Regex("""\s+"""), " ").trim() else joined
+
+        val balHint = Regex("""(?:Avail(?:able)?\.?\s*Bal(?:ance)?|Avl\.?\s*Bal|Balance|Bal)\s*[:\-]?\s*([+-]?\s*(?:₹|Rs\.?|INR)?\s*[0-9][0-9,]*(?:\.\d{2})?(?:\s*(?:Cr|Dr))?)\s*$""", RegexOption.IGNORE_CASE).find(noClock)
+        val balFromHint = balHint?.let { extractMoneyTokens(it.groupValues[1]).lastOrNull() }?.let { if (it.drCr < 0) -it.amount else it.amount }
+        val body = if (balHint != null) noClock.removeRange(balHint.range).trim() else noClock
+        val allTokens = extractMoneyTokens(body)
+        if (allTokens.isEmpty()) continue
+
+        val tailTokens = mutableListOf<MoneyTok>()
+        var endCursor = body.length
+        for (tok in allTokens.asReversed()) {
+            val gap = body.substring(tok.range.last + 1, endCursor).trim()
+            if (gap.isEmpty() || gap.all { it == '-' || it == '|' || it == '/' || it == '(' || it == ')' }) {
+                tailTokens.add(0, tok)
+                endCursor = tok.range.first
+            } else break
+        }
+        val cols = if (tailTokens.isNotEmpty()) tailTokens else allTokens.filter { it.hasCurrency || it.drCr != 0 || it.sign != 0 }
+        if (cols.isEmpty()) continue
+        val firstColStart = if (tailTokens.isNotEmpty()) tailTokens.first().range.first else body.length
+
+        var amt = 0L
+        var dirHint = 0
+        var rowBal: Long? = balFromHint
+
+        when {
+            cols.size >= 3 -> {
+                val w = cols[cols.size - 3]
+                val dep = cols[cols.size - 2]
+                val b = cols.last()
+                if (rowBal == null) rowBal = if (b.drCr < 0) -b.amount else b.amount
+                if (w.amount > 0 && dep.amount == 0L) { amt = w.amount; dirHint = -1 }
+                else if (dep.amount > 0 && w.amount == 0L) { amt = dep.amount; dirHint = 1 }
+                else if (w.amount > 0) { amt = w.amount; dirHint = w.drCr }
+                else if (dep.amount > 0) { amt = dep.amount; dirHint = dep.drCr }
+            }
+            cols.size == 2 && balFromHint == null -> {
+                val a = cols[0]
+                val b = cols[1]
+                if (a.amount == 0L && b.amount > 0L && b.drCr == 0) {
+                    amt = b.amount; dirHint = 1
+                } else if (b.amount == 0L && a.amount > 0L && a.drCr == 0) {
+                    amt = a.amount; dirHint = -1
+                } else {
+                    amt = a.amount
+                    dirHint = if (a.sign != 0) a.sign else a.drCr
+                    rowBal = if (b.drCr < 0) -b.amount else b.amount
+                }
+            }
+            else -> {
+                val a = cols.first()
+                amt = a.amount
+                dirHint = if (a.sign != 0) a.sign else a.drCr
+            }
+        }
+        if (amt <= 0L) continue
+
+        val narrRaw = body.substring(0, firstColStart).let {
+            if (tailTokens.isEmpty()) it.replace(anyMoneyRe, " ") else it
+        }
+        val name = if (narrRaw.contains("ATM", true) && !narrRaw.contains("PAYTM", true)) "ATM Cash" else cleanAnyNarration(narrRaw)
+        val extractedRef = anyRefExtractors.firstNotNullOfOrNull { rx -> rx.find(noClock)?.groupValues?.get(1) }
+        val ref = extractedRef ?: "PDF-${d.key}-$amt-$idx"
+
+        rows += AnyRow(
+            d.time, d.key, exactTime, ref, name, amt, dirHint, rowBal,
+            anyCreditRe.containsMatchIn(noClock), anyDebitRe.containsMatchIn(noClock)
+        )
+    }
+
+    if (rows.isEmpty()) return emptyList()
+
+    var fwdMatches = 0
+    var revMatches = 0
+    for (i in 1 until rows.size) {
+        val prevB = rows[i - 1].bal ?: continue
+        val curB = rows[i].bal ?: continue
+        if (prevB - rows[i].amt == curB || prevB + rows[i].amt == curB) fwdMatches++
+        if (prevB - rows[i - 1].amt == curB || prevB + rows[i - 1].amt == curB) revMatches++
+    }
+    val reverse = revMatches > fwdMatches || (revMatches > 0 && rows.first().dayTime > rows.last().dayTime && fwdMatches == 0)
+
+    val signedAmounts = LongArray(rows.size)
+    if (reverse) {
+        for (i in rows.indices) {
+            val r = rows[i]
+            val nextB = if (i + 1 < rows.size) rows[i + 1].bal else openingBal
+            val dir = when {
+                r.bal != null && nextB != null && nextB - r.amt == r.bal -> -1
+                r.bal != null && nextB != null && nextB + r.amt == r.bal -> 1
+                r.dirHint != 0 -> r.dirHint
+                r.isCreditCue && !r.isDebitCue -> 1
+                else -> -1
+            }
+            signedAmounts[i] = if (dir > 0) r.amt else -r.amt
+        }
+    } else {
+        var prevB = openingBal
+        for (i in rows.indices) {
+            val r = rows[i]
+            val dir = when {
+                prevB != null && r.bal != null && prevB!! - r.amt == r.bal -> -1
+                prevB != null && r.bal != null && prevB!! + r.amt == r.bal -> 1
+                r.dirHint != 0 -> r.dirHint
+                r.isCreditCue && !r.isDebitCue -> 1
+                else -> -1
+            }
+            if (r.bal != null) prevB = r.bal
+            signedAmounts[i] = if (dir > 0) r.amt else -r.amt
+        }
+    }
+
+    val resolvedTimes = LongArray(rows.size)
+    for (i in rows.indices) {
+        val r = rows[i]
+        var t = r.exactTime
+        if (t == null) {
+            val prevT = if (i > 0 && rows[i - 1].dateKey == r.dateKey) resolvedTimes[i - 1] else null
+            val nextT = ((i + 1) until rows.size).firstOrNull { rows[it].dateKey == r.dateKey && rows[it].exactTime != null }?.let { rows[it].exactTime }
+            t = when {
+                prevT != null && nextT != null -> if (nextT > prevT + 2000L) (prevT + nextT) / 2 else prevT + 1000L
+                prevT != null -> if (reverse) maxOf(r.dayTime + 60_000L, prevT - 60_000L) else minOf(prevT + 60_000L, r.dayTime + 86_399_000L)
+                nextT != null -> if (reverse) minOf(nextT + 60_000L, r.dayTime + 86_399_000L) else maxOf(r.dayTime + 60_000L, nextT - 60_000L)
+                else -> r.dayTime + 12 * 3600_000L
+            }
+        }
+        resolvedTimes[i] = t
+    }
+
+    return rows.indices.map { i ->
+        val r = rows[i]
+        Entry(r.ref, r.name, signedAmounts[i], resolvedTimes[i], account, r.bal)
+    }.distinctBy { it.ref to (it.amount >= 0) }
+}
+
+private val receiptCueRe = Regex("""(?:₹|Rs\.?|INR|\b(?:Withdrawal|Dispensed|Amount\s*Paid|Total\s*Paid|Grand\s*Total|Paid|Debited|Credited|ATM|Invoice|Receipt)\b)""", RegexOption.IGNORE_CASE)
+private val receiptAmtLabelRe = Regex("""\b(?:Withdrawal|Dispensed|Total\s*Paid|Amount\s*Paid|Grand\s*Total|Net\s*(?:Amount|Payable)|Total\s*Amount|Debited|Credited|Received|Paid|Amount|Total)\b""", RegexOption.IGNORE_CASE)
+private val receiptSkipLineRe = Regex("""\b(?:Avail\.?\s*Bal|Avl\.?\s*Bal|Available\s*Balance|Closing\s*Balance|Opening\s*Balance|Sub\s*Total|Subtotal|CGST|SGST|IGST|GST|Tax|Discount|MRP|Saving)\b""", RegexOption.IGNORE_CASE)
+private val receiptMerchantRe = Regex("""^(?:Merchant|Payee|Paid\s+to|Sent\s+to|Transferred\s+to|Billed\s+by|Shop|Store|Vendor|From)\s*[:\-]\s*(.+)$""", RegexOption.IGNORE_CASE)
+private val receiptGenericHeaderRe = Regex("""^(?:Tax\s+Invoice|Invoice|Receipt|Payment\s+Receipt|Customer\s+Advice|ATM\s+Advice|Mini\s+Statement|Transaction\s+Receipt|Date|Time|Card|A/C|Account)""", RegexOption.IGNORE_CASE)
+
+private fun parseSingleReceipt(text: String): List<Entry> {
+    if (!receiptCueRe.containsMatchIn(text)) return emptyList()
+    val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    val date = lines.firstOrNull { it.contains("Date", true) }?.let { parseFlexDateAt(it, startOnly = false) }
+        ?: lines.firstNotNullOfOrNull { if (!anyRangeRe.containsMatchIn(it)) parseFlexDateAt(it, startOnly = false) else null }
+        ?: return emptyList()
+    val time = lines.firstOrNull { it.contains("Time", true) }?.let { extractClockMillis(it, date.time).first }
+        ?: lines.firstNotNullOfOrNull { extractClockMillis(it, date.time).first }
+        ?: (date.time + 12 * 3600_000L)
+
+    var bal: Long? = null
+    val candidates = mutableListOf<Pair<Int, MoneyTok>>()
+    for (line in lines) {
+        val toks = extractMoneyTokens(line).filter { it.amount > 0 }
+        if (toks.isEmpty()) continue
+        if (Regex("""\b(?:Avail\.?\s*Bal|Avl\.?\s*Bal|Available\s*Balance|Balance)\b""", RegexOption.IGNORE_CASE).containsMatchIn(line)) {
+            if (bal == null) bal = toks.last().let { if (it.drCr < 0) -it.amount else it.amount }
+            continue
+        }
+        if (receiptSkipLineRe.containsMatchIn(line)) continue
+        val score = (if (receiptAmtLabelRe.containsMatchIn(line)) 4 else 0) + (if (toks.last().hasCurrency) 2 else 0)
+        toks.forEach { candidates += score to it }
+    }
+    val chosen = candidates.maxWithOrNull(compareBy<Pair<Int, MoneyTok>> { it.first }.thenBy { it.second.amount })?.second ?: return emptyList()
+    val isCredit = chosen.sign > 0 || chosen.drCr > 0 || (anyCreditRe.containsMatchIn(text) && !anyDebitRe.containsMatchIn(text))
+    val amount = if (isCredit) chosen.amount else -chosen.amount
+
+    val account = anyAccRe.find(text)?.groupValues?.get(1)?.takeLast(4).orEmpty()
+    val ref = anyRefExtractors.firstNotNullOfOrNull { it.find(text)?.groupValues?.get(1) } ?: "RCPT-${date.key}-${chosen.amount}"
+    val name = when {
+        text.contains("ATM", true) && !text.contains("PAYTM", true) -> "ATM Cash"
+        else -> lines.firstNotNullOfOrNull { receiptMerchantRe.find(it)?.groupValues?.get(1)?.trim() }?.let(::cleanName)
+            ?: lines.firstOrNull { l -> l.length in 3..40 && l.any(Char::isLetter) && !receiptGenericHeaderRe.containsMatchIn(l) && parseFlexDateAt(l, false) == null && extractMoneyTokens(l).isEmpty() }?.let(::cleanName)
+            ?: "PDF Expense"
+    }
+    return listOf(Entry(ref, name, amount, time, account, bal))
+}
+
 /** statement की वो entries जो app में नहीं हैं (UTR से, या उसी रकम की 10 मिनट के अंदर वाली entry से मिलान) */
 fun notInApp(entries: List<Entry>, txs: List<Tx>): List<Entry> {
-    val refs = txs.map { it.ref }.toSet()
+    val refSigns = txs.filter { it.ref.isNotEmpty() }.map { it.ref to (it.amount >= 0) }.toSet()
     val loose = txs.filter { it.ref.isEmpty() }.toMutableList()
     return entries.filter { e ->
-        if (e.ref in refs) return@filter false
-        val same = loose.firstOrNull { it.amount == e.amount && Math.abs(it.time - e.time) <= 600_000 }
+        val sign = e.amount >= 0
+        val baseRef = e.ref.removeSuffix("-REV").removePrefix("CRA-")
+        if ((e.ref to sign) in refSigns || (baseRef != e.ref && (baseRef to sign) in refSigns)) return@filter false
+        val same = loose.firstOrNull {
+            it.amount == e.amount && (
+                Math.abs(it.time - e.time) <= 600_000 ||
+                (e.balance != null && it.balance == e.balance && Math.abs(it.time - e.time) <= 86_400_000)
+            )
+        }
         if (same != null) loose.remove(same)
         same == null
     }

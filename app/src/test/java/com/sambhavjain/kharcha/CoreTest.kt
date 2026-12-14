@@ -725,4 +725,224 @@ class CoreTest {
         assertEquals(70000L, rep.bankClosing)
         assertEquals(0L, rep.gap)
     }
+
+    @Test fun bobStatementAndMerge() {
+        val bobMultiLine = """
+            MR. RAHUL SHARMA
+            CUSTOMER ID - CUST12345
+            SAVINGS ACCOUNT
+            INR
+            751.20
+            0.00
+            RAHUL SHARMA
+            SAVINGS ACCOUNT - 01000100008612
+            DATE
+            NARRATION
+            CHQ.NO.
+            WITHDRAWAL (DR)
+            DEPOSIT (CR)
+            BALANCE
+            13-09-2026
+            Opening Balance
+            289.70 Cr
+            14-09-2026
+            UPI/752439354887/16:36:19/UPI/shop-83879562
+            67@okbi
+            24.00
+            265.70 Cr
+            14-09-2026
+            UPI/659282346497/22:33:46/UPI/9999911111-2
+            @ybl/Pa
+            2000.00
+            2265.70 Cr
+            14-09-2026
+            UPI/625736834323/22:34:23/UPI/4459447.cca@
+            mairtel
+            2000.00
+            265.70 Cr
+            21-09-2026
+            NEFT-000547548483-ACME CSR 
+            FOUNDATION
+            15000.00
+            15265.70 Cr
+            Page  1  |  2
+            https://www.bankofbaroda.bank.in
+            Customer Care
+            1800 5700
+            DATE
+            NARRATION
+            CHQ.NO.
+            WITHDRAWAL (DR)
+            DEPOSIT (CR)
+            BALANCE
+            01-10-2026
+            UPI/872382260480/19:33:51/UPI/amitkumar29
+            10@oksbi
+            40.00
+            15225.70 Cr
+            01-10-2026
+            UPI/872382260480/19:33:51/REVERSAL
+            40.00
+            15265.70 Cr
+            01-11-2026
+            01000100008612:Int.Pd:01-08-2026 to 
+            31-10-2026
+            23.00
+            15288.70 Cr
+            07-12-2026
+            ATM/CASH/2830/XXXXXXXXXXXX1238
+            8000.00
+            7288.70 Cr
+            07-12-2026
+            Closing Balance
+            7288.70 Cr
+        """.trimIndent()
+        val entries = parseStatement(bobMultiLine)
+        assertEquals(8, entries.size)
+        assertTrue(entries.all { it.account == "8612" })
+        assertEquals("shop-8387956267@okbi", entries[0].name)
+        assertEquals(-2400L, entries[0].amount)
+        assertEquals(26570L, entries[0].balance)
+        assertEquals(200000L, entries[1].amount)
+        assertEquals("9999911111-2@ybl", entries[1].name)
+        assertEquals(-200000L, entries[2].amount)
+        assertEquals(1500000L, entries[3].amount)
+        assertEquals("ACME CSR FOUNDATION", entries[3].name)
+        assertEquals(-4000L, entries[4].amount)
+        assertEquals("872382260480", entries[4].ref)
+        assertEquals(4000L, entries[5].amount)
+        assertEquals("UPI Reversal", entries[5].name)
+        assertTrue(entries[5].time > entries[4].time)
+        assertEquals(2300L, entries[6].amount)
+        assertEquals("Bank Interest", entries[6].name)
+        assertEquals(-800000L, entries[7].amount)
+        assertEquals("ATM Cash", entries[7].name)
+        assertEquals(728870L, entries[7].balance)
+
+        val bobInline = """
+            SAVINGS ACCOUNT - 01000100008612
+            DATE NARRATION CHQ.NO. WITHDRAWAL (DR) DEPOSIT (CR) BALANCE
+            29-09-2026 Opening Balance 100.00 Cr
+            29-09-2026 UPI/627213598393/13:42:19/UPI/crunchyrollind
+            i5181 1.00 99.00 Cr
+            30-09-2026 CRA/627213598393/29-09-2026 1.00 100.00 Cr
+        """.trimIndent()
+        val inlineEntries = parseStatement(bobInline)
+        assertEquals(2, inlineEntries.size)
+        assertEquals(-100L, inlineEntries[0].amount)
+        assertEquals("crunchyrollindi5181", inlineEntries[0].name)
+        assertEquals(100L, inlineEntries[1].amount)
+        assertEquals("CRA-627213598393", inlineEntries[1].ref)
+
+        val atmSmsTime = java.text.SimpleDateFormat("dd-MM-yyyy HH:mm:ss", java.util.Locale.ENGLISH).parse("07-12-2026 14:43:21")!!.time
+        val appTxs = listOf(
+            Tx(1, entries[4].time, -4000L, "8612", ref = "872382260480", balance = 1522570L),
+            Tx(2, atmSmsTime, -800000L, "8612", party = "ATM TID 6NVJJGPU01", ref = "", balance = 728870L)
+        )
+        val missing = notInApp(entries, appTxs)
+        assertFalse(entries[4] in missing)
+        assertTrue(entries[5] in missing)
+        assertFalse(entries[7] in missing)
+
+        val asTxs = entries.mapIndexed { idx, e -> Tx(idx + 1L, e.time, e.amount, e.account, e.name, e.ref, e.balance) }
+        assertTrue(findGaps(asTxs).isEmpty())
+    }
+
+    @Test fun anyBankAtmCardAndReceiptPdfs() {
+        val sbi = """
+            STATE BANK OF INDIA
+            Account No : 0000001234567890
+            Statement Period : 01-10-2026 to 31-10-2026
+            Txn Date Value Date Description Ref No Debit Credit Balance
+            15-10-2026 15-10-2026 TO TRANSFER-UPI/DR/628491023456/ZOMATO 245.00 0.00 12,450.50
+            16-10-2026 16-10-2026 BY TRANSFER-NEFT-SBIN0001234-ACME SALARY 000998877665 0.00 25,000.00 37,450.50
+            17-10-2026 17-10-2026 ATM WDL-ATM CASH 441122 2,000.00 0.00 35,450.50
+        """.trimIndent()
+        val sbiEntries = parseStatement(sbi)
+        assertEquals(3, sbiEntries.size)
+        assertTrue(sbiEntries.all { it.account == "7890" })
+        assertEquals(listOf(-24500L, 2500000L, -200000L), sbiEntries.map { it.amount })
+        assertEquals("ACME SALARY", sbiEntries[1].name)
+        assertEquals("ATM Cash", sbiEntries[2].name)
+        assertEquals(3545050L, sbiEntries[2].balance)
+
+        val reverseBank = """
+            ICICI BANK STATEMENT
+            Account No: XXXXXX4321
+            17/10/2026 ATM CASH WDL 2,000.00 35,450.50
+            16/10/2026 NEFT-00112233-FREELANCE CLIENT 25,000.00 37,450.50
+            15/10/2026 POS PURCHASE APOLLO PHARMACY 245.00 12,450.50
+        """.trimIndent()
+        val revEntries = parseStatement(reverseBank)
+        assertEquals(3, revEntries.size)
+        assertEquals(listOf(-200000L, 2500000L, -24500L), revEntries.map { it.amount })
+        assertEquals("4321", revEntries[0].account)
+
+        val card = """
+            HDFC CREDIT CARD STATEMENT
+            Card No: XXXX XXXX XXXX 9876
+            12/11/2026 SWIGGY BANGALORE 450.00
+            14/11/2026 AMAZON PAY INDIA 1,299.00
+            16/11/2026 PAYMENT RECEIVED THANK YOU 1,749.00 Cr
+        """.trimIndent()
+        val cardEntries = parseStatement(card)
+        assertEquals(3, cardEntries.size)
+        assertEquals(listOf(-45000L, -129900L, 174900L), cardEntries.map { it.amount })
+        assertEquals("9876", cardEntries[0].account)
+
+        val mini = """
+            STATE BANK OF INDIA ATM MINI STATEMENT
+            CARD: XXXXXXXX1234
+            10/12/26 ATM WDL DR 2000.00
+            11/12/26 POS PUR DR 350.00
+            12/12/26 CASH DEPOSIT CR 500.00
+            AVAIL BAL: RS 4150.00
+        """.trimIndent()
+        val miniEntries = parseStatement(mini)
+        assertEquals(3, miniEntries.size)
+        assertEquals(listOf(-200000L, -35000L, 50000L), miniEntries.map { it.amount })
+
+        val atmSlip = """
+            BANK OF BARODA
+            ATM CASH WITHDRAWAL
+            DATE: 07/12/2026  TIME: 14:43:21
+            CARD NO: XXXXXXXXXXXX1238
+            TXN NO: 2830
+            AMOUNT: RS. 8,000.00
+            AVAIL BAL: RS. 1,847.68
+        """.trimIndent()
+        val slip = parseStatement(atmSlip).single()
+        assertEquals(-800000L, slip.amount)
+        assertEquals("ATM Cash", slip.name)
+        assertEquals("1238", slip.account)
+        assertEquals(184768L, slip.balance)
+
+        val invoice = """
+            Tax Invoice
+            Merchant: Apollo Pharmacy
+            Date: 10 Dec 2026
+            Subtotal: ₹400.00
+            CGST: ₹25.00
+            Total Paid: ₹450.00
+            Txn ID: TXN99887766
+        """.trimIndent()
+        val inv = parseStatement(invoice).single()
+        assertEquals(-45000L, inv.amount)
+        assertEquals("Apollo Pharmacy", inv.name)
+        assertEquals("TXN99887766", inv.ref)
+
+        val otherUpi = """
+            BHIM UPI History
+            12 Dec 2026
+            Paid to Metro Station
+            UTR: 634712345678
+            - ₹40.00
+        """.trimIndent()
+        val bhim = parseStatement(otherUpi).single()
+        assertEquals(-4000L, bhim.amount)
+        assertEquals("Metro Station", bhim.name)
+        assertEquals("634712345678", bhim.ref)
+
+        assertTrue(parseStatement("12-12-2026\nLecture at 10.00 AM\nChapter 1.00 Introduction\nPin 322230").isEmpty())
+    }
 }

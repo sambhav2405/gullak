@@ -73,14 +73,16 @@ class MainActivity : FragmentActivity() {
         Thread {
             val result = runCatching {
                 val entries = parseStatement(Statement.read(this, uri, password))
-                require(entries.isNotEmpty()) { "No PhonePe, GPay or Paytm entries found in this file" }
+                require(entries.isNotEmpty()) { "No payments or expenses found in this PDF" }
                 Store.get(this).applyStatement(entries)
             }
             runOnUiThread {
                 importing = false
                 result.onSuccess { report = it }.onFailure {
-                    if (it is SecurityException) { locked = uri; if (password.isNotEmpty()) Toast.makeText(this, "Wrong password", Toast.LENGTH_SHORT).show() }
-                    else Toast.makeText(this, "Could not read this file: ${it.message}", Toast.LENGTH_LONG).show()
+                    if (it is SecurityException || it.cause is SecurityException) {
+                        locked = uri
+                        if (password.isNotEmpty()) Toast.makeText(this, "Wrong password", Toast.LENGTH_SHORT).show()
+                    } else Toast.makeText(this, "Could not read this file: ${it.message}", Toast.LENGTH_LONG).show()
                 }
             }
         }.start()
@@ -451,10 +453,13 @@ class MainActivity : FragmentActivity() {
             Dialog({ locked = null }) {
                 Puff(Modifier.fillMaxWidth(), padding = PaddingValues(20.dp)) {
                     Column {
-                        T("This PDF has a password", 16, bold = true)
-                        T("PhonePe usually uses your mobile number.", 13, Modifier.padding(bottom = 8.dp))
-                        Field(password, { password = it }, "Password", number = true)
-                        Cta("Open", modifier = Modifier.fillMaxWidth()) { locked = null; importStatement(uri, password) }
+                        T("This PDF is password-protected", 16, bold = true)
+                        T("Enter password (e.g. Customer ID, DOB, or phone number).", 13, Modifier.padding(bottom = 8.dp), color = LocalTheme.current.dim)
+                        Field(password, { password = it }, "Password", password = true)
+                        Cta("Open", modifier = Modifier.fillMaxWidth()) {
+                            if (password.isEmpty()) Toast.makeText(this@MainActivity, "Enter password", Toast.LENGTH_SHORT).show()
+                            else { locked = null; importStatement(uri, password) }
+                        }
                     }
                 }
             }

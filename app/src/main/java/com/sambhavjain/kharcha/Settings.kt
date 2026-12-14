@@ -140,11 +140,11 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
     Heading("Bank SMS")
     Cta("Scan SMS (keeps deleted hidden)", t.butter, Modifier.fillMaxWidth(), act.rescan)
     if (!permitted) Cta("Allow SMS access", t.mint, Modifier.fillMaxWidth().padding(top = 10.dp), act.grant)
-    Heading("Shop names")
+    Heading("Statements & shop names")
     Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
         Column {
-            T("Old payments: download the statement PDF from PhonePe, Google Pay or Paytm and pick it here. Names are matched by UTR number.", 13, Modifier.padding(bottom = 10.dp), color = t.dim)
-            Cta("Import UPI statement", t.butter, Modifier.fillMaxWidth(), act.statement)
+            T("Import any bank, ATM, card, or UPI PDF (even without UPI). Protected PDFs ask for a password, and all payments merge automatically.", 13, Modifier.padding(bottom = 10.dp), color = t.dim)
+            Cta("Import statement PDF", t.butter, Modifier.fillMaxWidth(), act.statement)
         }
     }
     Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp), onClick = act.listenerSettings) {

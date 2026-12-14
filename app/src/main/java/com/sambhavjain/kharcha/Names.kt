@@ -67,15 +67,23 @@ fun ReportPopup(r: Store.Report, add: (List<Entry>) -> Unit, close: () -> Unit) 
             Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
                 T("Statement checked", 20, bold = true)
                 T("${r.total} payments in the file\n${r.matched} already in Gullak\n${r.named} UPI IDs got a name\n${r.sorted} payments sorted into categories", 14, Modifier.padding(top = 8.dp), color = t.dim)
-                if (r.missed.isEmpty()) T("Nothing is missing since your first bank SMS.", 15, Modifier.padding(top = 12.dp), bold = true)
-                else {
+                if (r.missed.isEmpty() && r.older.isEmpty()) T("All payments in this statement are already in Gullak.", 15, Modifier.padding(top = 12.dp), bold = true)
+                else if (r.missed.isEmpty()) {
+                    if (r.hasSms) T("Nothing is missing since your first bank SMS.", 15, Modifier.padding(top = 12.dp), bold = true)
+                    else {
+                        T("${r.older.size} payments ready to merge (${sum(r.older)})", 15, Modifier.padding(top = 12.dp), bold = true)
+                        r.older.sortedByDescending { it.time }.take(6).forEach { T("${fmt("d MMM", it.time)}  ${money(it.amount)}  ${it.name}", 13, color = t.dim, lines = 1) }
+                    }
+                } else {
                     T("${r.missed.size} missing since your first bank SMS (${sum(r.missed)})", 15, Modifier.padding(top = 12.dp), bold = true)
                     r.missed.sortedByDescending { it.time }.take(6).forEach { T("${fmt("d MMM", it.time)}  ${money(it.amount)}  ${it.name}", 13, color = t.dim, lines = 1) }
                     Cta("Add these ${r.missed.size}", modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { add(r.missed) }
                 }
                 if (r.older.isNotEmpty()) {
-                    T("${r.older.size} older than your first bank SMS (${sum(r.older)})", 14, Modifier.padding(top = 14.dp))
-                    Cta("Add old history too", t.butter, Modifier.fillMaxWidth().padding(top = 8.dp)) { add(r.older + r.missed) }
+                    if (r.hasSms) T("${r.older.size} older than your first bank SMS (${sum(r.older)})", 14, Modifier.padding(top = 14.dp))
+                    val all = r.older + r.missed
+                    val label = if (r.missed.isNotEmpty()) "Add all ${all.size} payments" else if (!r.hasSms) "Add ${r.older.size} payments" else "Add old history too"
+                    Cta(label, t.butter, Modifier.fillMaxWidth().padding(top = 8.dp)) { add(all) }
                 }
                 Cta("Done", t.mint, Modifier.fillMaxWidth().padding(top = 10.dp), close)
             }
@@ -87,7 +95,7 @@ object Statement {
     /** PDF के अंदर का text, phone पर ही. Android 15 से पहले यह सुविधा नहीं है। */
     fun read(c: Context, uri: Uri, password: String): String {
         require(Build.VERSION.SDK_INT >= 35) { "Needs Android 15 or newer" }
-        c.contentResolver.openFileDescriptor(uri, "r")!!.use { file ->
+        requireNotNull(c.contentResolver.openFileDescriptor(uri, "r")) { "Cannot open this file" }.use { file ->
             val renderer = if (password.isEmpty()) PdfRenderer(file) else PdfRenderer(file, LoadParams.Builder().setPassword(password).build())
             renderer.use { r ->
                 return (0 until r.pageCount).joinToString("\n") { i -> r.openPage(i).use { page -> page.textContents.joinToString("\n") { it.text } } }
