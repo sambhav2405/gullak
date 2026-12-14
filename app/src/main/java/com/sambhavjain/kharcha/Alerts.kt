@@ -48,9 +48,27 @@ object Alerts {
         val left = t.balance?.let { " Balance ${money(it)}" }.orEmpty()
         val b = base(c).setContentTitle("${money(t.amount)} $dir$who").setContentIntent(quick(c, t.id))
         if (t.note.isNotEmpty()) {
-            b.setContentText("Auto-tagged: ${t.note} (${t.category}).$left")
+            val tagText = if (t.category.isNotEmpty() && !t.note.equals(t.category, true)) "${t.note} (${t.category})" else t.note
+            b.setContentText("Auto-tagged: $tagText.$left")
             val icon = Icon.createWithResource(c, R.drawable.ic_note)
             b.addAction(Notification.Action.Builder(icon, "Change", quick(c, t.id)).build())
+            val alt = suggest("", t.party, Store.get(c).txs(), 6)
+                .firstOrNull { !it.equals(t.note, true) && !it.equals(t.category, true) }
+                ?.replaceFirstChar(Char::uppercase)
+            if (alt != null) {
+                val piAlt = PendingIntent.getBroadcast(
+                    c, (t.id * 10 + 1).toInt(),
+                    Intent(c, NoteReceiver::class.java).setAction("note.${t.id}.alt").putExtra("id", t.id).putExtra("word", alt),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                b.addAction(Notification.Action.Builder(icon, alt, piAlt).build())
+            }
+            val piClear = PendingIntent.getBroadcast(
+                c, (t.id * 10 + 2).toInt(),
+                Intent(c, NoteReceiver::class.java).setAction("note.${t.id}.clear").putExtra("id", t.id).putExtra("clear", true),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            b.addAction(Notification.Action.Builder(icon, "Clear", piClear).build())
         }
         else if (t.amount > 0) {
             b.setContentText("Account ••${t.account}.$left")
@@ -68,7 +86,7 @@ object Alerts {
             val icon = Icon.createWithResource(c, R.drawable.ic_note)
             words.forEachIndexed { i, w ->
                 val label = w.replaceFirstChar(Char::uppercase)
-                val send = PendingIntent.getBroadcast(c, i, Intent(c, NoteReceiver::class.java).setAction("note.${t.id}.$i").putExtra("id", t.id).putExtra("word", label),
+                val send = PendingIntent.getBroadcast(c, (t.id * 10 + i).toInt(), Intent(c, NoteReceiver::class.java).setAction("note.${t.id}.$i").putExtra("id", t.id).putExtra("word", label),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                 b.addAction(Notification.Action.Builder(icon, label, send).build())
             }
@@ -227,11 +245,11 @@ object Alerts {
             .setContentText("$count ${if (count == 1) "payment is" else "payments are"} not written down yet. Tap to fill.").setContentIntent(open).build())
     }
 
-    /** नमूना notifications, कोई data save नहीं होता */
+    /** नमूना notifications (untagged + auto-tagged Change demo), कोई data save नहीं होता */
     fun test(c: Context) {
         payment(c, demoTx())
         if (!allowed(c)) return
-        nm(c).notify(-DEMO.toInt(), base(c).setContentTitle("A payment is missing (sample)").setContentText("Account ••0000: ₹20 spend has no SMS.").build())
+        payment(c, Tx(id = DEMO + 1, time = System.currentTimeMillis(), amount = -2000, account = "0000", party = "sharmatea@okicici", note = "chai", category = "Chai", balance = 93000))
     }
 }
 
@@ -253,12 +271,19 @@ class SmsReceiver : BroadcastReceiver() {
 class NoteReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         val id = i.getLongExtra("id", 0)
-        val text = i.getStringExtra("word") ?: return
+        val clear = i.getBooleanExtra("clear", false)
+        val text = i.getStringExtra("word").orEmpty()
+        if (!clear && text.isEmpty()) return
         val pending = goAsync()
         Thread {
             try {
-                val t = if (id == DEMO) demoTx().copy(note = text, category = readNote(text, Store.builtIn, emptyList()).first) else Store.get(c).setNote(id, text)
-                if (t == null) Alerts.cancel(c, id) else { Alerts.saved(c, t); if (id != DEMO) Alerts.checkBudget(c) }
+                if (clear) {
+                    val cleared = if (id >= DEMO) demoTx().copy(id = id, note = "", category = "") else Store.get(c).clearTag(id)
+                    if (cleared != null) Alerts.payment(c, cleared) else Alerts.cancel(c, id)
+                } else {
+                    val t = if (id >= DEMO) demoTx().copy(id = id, note = text, category = readNote(text, Store.builtIn, emptyList()).first) else Store.get(c).setNote(id, text)
+                    if (t == null) Alerts.cancel(c, id) else { Alerts.saved(c, t); if (id < DEMO) Alerts.checkBudget(c) }
+                }
             } finally { pending.finish() }
         }.start()
     }

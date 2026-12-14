@@ -23,16 +23,22 @@ class QuickActivity : ComponentActivity() {
         val theme = savedTheme(this)
         setContent {
             CompositionLocalProvider(LocalTheme provides theme) {
-                val x = remember(id) { if (id == DEMO) demoTx() else store.tx(id) }
+                val x = remember(id) {
+                    when {
+                        id == DEMO + 1 -> demoTx().copy(id = DEMO + 1, party = "sharmatea@okicici", note = "chai", category = "Chai")
+                        id >= DEMO -> demoTx().copy(id = id)
+                        else -> store.tx(id)
+                    }
+                }
                 if (x == null) { LaunchedEffect(Unit) { finish() }; return@CompositionLocalProvider }
                 val history = remember(id) { store.txs() }
                 var cats by remember { mutableStateOf(store.categories()) }
                 AddSheet(x, history, cats, findName(store.names(), x.party).orEmpty(), { note, cat, name ->
-                    if (x.id != DEMO) { store.setName(x.party, name); store.edit(x.id, note, cat); val app = applicationContext; Thread { Alerts.checkBudget(app) }.start() }
+                    if (x.id < DEMO) { store.setName(x.party, name); store.edit(x.id, note, cat); val app = applicationContext; Thread { Alerts.checkBudget(app) }.start() }
                     Alerts.saved(this@QuickActivity, x.copy(note = note, category = cat))
                     finish()
-                }, { if (x.id != DEMO) { store.addCategory(it); cats = store.categories() } }, null, {
-                    if (x.id != DEMO) store.setSkip(x.id, it)
+                }, { if (x.id < DEMO) { store.addCategory(it); cats = store.categories() } }, null, {
+                    if (x.id < DEMO) store.setSkip(x.id, it)
                     android.widget.Toast.makeText(this@QuickActivity, if (it) "Kept out of your limit" else "Counted again", android.widget.Toast.LENGTH_SHORT).show()
                     Alerts.cancel(this@QuickActivity, x.id)
                     finish()

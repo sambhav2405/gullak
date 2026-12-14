@@ -44,20 +44,28 @@ fun AddSheet(
 ) {
     val t = LocalTheme.current
     var note by remember(x.id) { mutableStateOf(x.note) }
+    var editedNote by remember(x.id) { mutableStateOf(false) }
     var name by remember(x.id) { mutableStateOf(payee) }
     var others by remember(x.id) { mutableStateOf(false) }
     var naming by remember(x.id) { mutableStateOf(false) }
     var newCat by remember(x.id) { mutableStateOf("") }
     var confirm by remember(x.id) { mutableStateOf(false) }
-    val words = remember(note, history) { suggest(note, x.party, history, if (note.isBlank()) 12 else 30).map { it.replaceFirstChar(Char::uppercase) } }
+    val words = remember(note, editedNote, history) {
+        val q = if (editedNote) note else ""
+        suggest(q, x.party, history, if (q.isBlank()) 12 else 30).map { it.replaceFirstChar(Char::uppercase) }
+    }
     val order = remember(history, cats) { ranked(cats.filter { it != "Other" }, history) }
     val top = if (x.amount > 0) listOf("Refund", "Loan", "Income") else order.filter { it != "Income" && it != "Refund" && it != "Loan" }.take(6) + "Loan"
     val rest = order.filter { it !in top && (x.amount > 0 || (it != "Income" && it != "Refund")) } + "Other"
 
     fun finish(text: String, category: String? = null) {
-        val (guess, n) = readNote(text.trim(), cats, history)
+        val clean = text.trim()
+        val (guess, n) = readNote(clean, cats, history)
         val cat = category ?: guess.ifEmpty { x.category.ifEmpty { "Other" } }
-        save(n.ifEmpty { cat }, cat, name.trim())
+        val finalNote = if (category != null && !editedNote && x.category.isNotEmpty() && !category.equals(x.category, true) && clean.equals(x.note, true)) {
+            category.lowercase()
+        } else n.ifEmpty { cat }
+        save(finalNote, cat, name.trim())
     }
 
     Column(
@@ -79,7 +87,7 @@ fun AddSheet(
         if (addExtra != null && x.amount > 0) Cta("Add ${money(x.amount)} to extra budget (Movie/Pocket)", t.mint, Modifier.fillMaxWidth().padding(bottom = 10.dp), addExtra)
         if (skip != null && x.amount < 0) Cta(if (x.skip) "Count it in monthly budget again" else "Separate money (Don't cut budget — Rent/Movie)",
             t.mint, Modifier.fillMaxWidth().padding(bottom = 10.dp)) { skip(!x.skip) }
-        Field(note, { note = it }, "Add a note (optional)")
+        Field(note, { note = it; editedNote = true }, "Add a note (optional)")
         @OptIn(ExperimentalLayoutApi::class)
         FlowRow(Modifier.fillMaxWidth().padding(vertical = 4.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
             words.forEach { w -> Chip(w, w.equals(note, true)) { finish(w) } }

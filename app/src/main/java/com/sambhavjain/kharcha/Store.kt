@@ -282,6 +282,11 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
         update(id) { put("note", note); put("category", cat) }
         return tx(id)?.also { autoLearnFrom(it) }
     }
+    fun clearTag(id: Long): Tx? {
+        update(id) { put("note", ""); put("category", "Other") }
+        return tx(id)
+    }
+
     fun edit(id: Long, note: String, category: String) {
         editAndLearn(id, note, category)
     }
