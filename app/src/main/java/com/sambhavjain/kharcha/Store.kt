@@ -246,18 +246,18 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
             }
         }
         var x = t
+        val recent = query("ORDER BY time DESC LIMIT 150")
+        val allNames = names()
         if (x.note.isEmpty()) {
-            val r = matchRule(rules(), x)
-            val u = if (r == null) usual(query("WHERE party=? AND amount=? AND note!='' ORDER BY time DESC LIMIT 1", x.party, "${x.amount}"), x) else null
+            val learned = smartHabitMatch(recent, rules(), allNames, x)
             x = when {
-                r != null -> x.copy(note = r.note, category = r.category)
-                u != null -> x.copy(note = u.note, category = u.category)
+                learned != null -> x.copy(note = learned.first, category = learned.second)
                 x.amount > 0 && x.category.isEmpty() -> x.copy(category = "Income")
                 else -> x.copy(category = x.category.ifEmpty { payeeCategory(x.party) })
             }
         }
         if (x.amount < 0 && x.party.isNotEmpty() && x.category.isEmpty()) {
-            val name = findName(names(), x.party) ?: x.party
+            val name = findName(allNames, x.party) ?: x.party
             val cat = nameCategory(name)
             if (cat.isNotEmpty()) x = x.copy(category = cat)
         }
@@ -271,14 +271,25 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
         return x.copy(id = id)
     }
 
+    private fun autoLearnFrom(tx: Tx): Rule? {
+        val r = learnHabitRule(query("ORDER BY time DESC LIMIT 200"), rules(), tx) ?: return null
+        addRule(r)
+        return r
+    }
+
     fun setNote(id: Long, text: String): Tx? {
         val (cat, note) = readNote(text, categories(), txs().filter { it.id != id })
         update(id) { put("note", note); put("category", cat) }
-        return tx(id)
+        return tx(id)?.also { autoLearnFrom(it) }
     }
     fun edit(id: Long, note: String, category: String) {
+        editAndLearn(id, note, category)
+    }
+    fun editAndLearn(id: Long, note: String, category: String): Rule? {
         update(id) { put("note", note.trim()); put("category", category) }
-        tx(id)?.let { if (it.amount < 0) rememberCategory(it.party, category) }
+        val updated = tx(id) ?: return null
+        if (updated.amount < 0) rememberCategory(updated.party, category)
+        return autoLearnFrom(updated)
     }
     fun setSkip(id: Long, skip: Boolean) = update(id) { put("skip", if (skip) 1 else 0) }
     fun delete(id: Long) {
@@ -337,16 +348,21 @@ class Store private constructor(c: Context) : SQLiteOpenHelper(c, "kharcha.db", 
         return add(Tx(time = time, amount = amount, account = acc, party = who, category = cat, source = "notif"), dedup)
     }
 
-    /** पुराने बिना नाम वाले payments को रकम व समय से समझदार अंदाज़ा देता है (जो यूज़र ने लिखे उन्हें कभी नहीं बदलता) */
+    /** पुराने बिना नाम वाले payments को पहले सीखे हुए habits से, फिर रकम व समय से समझदार अंदाज़ा देता है */
     @Synchronized fun smartGuessUnnamed(sinceTime: Long = 0L): Int {
         val known = names()
+        val allRules = rules()
+        val allTxs = txs()
         var updated = 0
         quiet = true
         try {
-            for (t in txs()) {
+            for (t in allTxs) {
                 if (t.time < sinceTime || t.note.isNotEmpty()) continue
-                val partyLabel = if (t.party.isNotEmpty()) (findName(known, t.party) ?: t.party) else ""
-                val (cat, note) = guessOldPayment(t.amount, t.time, partyLabel)
+                val learned = smartHabitMatch(allTxs, allRules, known, t)
+                val (cat, note) = if (learned != null && learned.first.isNotEmpty()) learned.second to learned.first else {
+                    val partyLabel = if (t.party.isNotEmpty()) (findName(known, t.party) ?: t.party) else ""
+                    guessOldPayment(t.amount, t.time, partyLabel)
+                }
                 val finalCat = if (t.category.isNotEmpty() && t.category != "Other") t.category else cat
                 if (finalCat.isNotEmpty() || note.isNotEmpty()) {
                     writableDatabase.update("tx", ContentValues().apply {

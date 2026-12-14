@@ -1576,3 +1576,404 @@ fun summarizeRange(txs: List<Tx>, from: Long, to: Long, account: String = ""): R
         expectedClosing, bankClosing, gap, cats, inside.size
     )
 }
+
+/* ---------- Autonomous Habits, Time-of-Day Tracker & Smart Month-End Prediction ---------- */
+
+data class TimeBucket(val id: String, val label: String, val hours: String, val amount: Long, val count: Int, val topCategory: String)
+
+data class ForgottenHabit(val category: String, val note: String, val amount: Long, val party: String, val typicalHour: Int, val count14d: Int)
+
+data class CategoryPace(
+    val category: String,
+    val spent: Long,
+    val limit: Long?,
+    val period: String,
+    val projected: Long,
+    val safePerDay: Long?,
+    val willOvershoot: Boolean
+)
+
+data class SmartForecast(
+    val spentSoFar: Long,
+    val fixedPaid: Long,
+    val variablePacePerDay: Long,
+    val upcomingBills: Long,
+    val projectedMonthEnd: Long,
+    val naiveLinear: Long,
+    val safePerDay: Long?,
+    val budget: Long,
+    val daysElapsed: Int,
+    val daysLeft: Int,
+    val onTrack: Boolean
+)
+
+data class MerchantStat(val party: String, val displayName: String, val total: Long, val count: Int, val topCategory: String)
+
+data class AutopilotReport(
+    val generatedAt: Long,
+    val forecast: SmartForecast,
+    val categoryPaces: List<CategoryPace>,
+    val timeBuckets: List<TimeBucket>,
+    val peakHour: Int?,
+    val peakHourAmount: Long,
+    val weekdayAvgPerDay: Long,
+    val weekendAvgPerDay: Long,
+    val topMerchants: List<MerchantStat>,
+    val smallSpendCount: Int,
+    val smallSpendTotal: Long,
+    val smallSpendPerMonthEst: Long,
+    val forgottenToday: List<ForgottenHabit>,
+    val autoRuleCount: Int,
+    val unnamedCount: Int
+)
+
+val nonHabitCats = setOf("", "Other", "Loan", "Refund", "Income")
+private val fixedCats = setOf("Bill", "Study", "Family", "Sehat")
+
+/**
+ * Baar-baar ek hi dukaan ya ek jaisi chhoti rakam ko ek hi category/note dene par khud naya auto-rule seekhta hai:
+ * - Same party + same amount >= 2 baar confirmed => exact amount rule
+ * - Same party + ±35%+₹5 band >= 3 baar confirmed (aur koi conflicting category nahi) => shop rule
+ */
+fun learnHabitRule(history: List<Tx>, existingRules: List<Rule>, tx: Tx): Rule? {
+    if (tx.amount >= 0 || tx.party.isBlank() || tx.note.isBlank() || tx.category in nonHabitCats) return null
+    val absAmt = -tx.amount
+    val tol = absAmt * 35L / 100L + 500L
+    val atParty = history.filter { it.id != tx.id && it.amount < 0 && it.party.equals(tx.party.trim(), ignoreCase = true) }
+
+    val sameAmtConflict = atParty.any { -it.amount == absAmt && it.category.isNotEmpty() && !it.category.equals(tx.category, true) }
+    val exactMatches = atParty.filter { -it.amount == absAmt && it.category.equals(tx.category, true) }
+    val alreadyExact = existingRules.any {
+        it.party.equals(tx.party.trim(), ignoreCase = true) && it.amount == absAmt && it.category.equals(tx.category, true)
+    }
+
+    val bestNote = (listOf(tx.note) + exactMatches.map { it.note }.filter { it.isNotBlank() })
+        .groupingBy { it.trim().lowercase() }.eachCount().maxByOrNull { it.value }?.key
+        ?.let { lower -> (listOf(tx.note) + exactMatches.map { it.note }).firstOrNull { it.trim().equals(lower, true) } ?: tx.note }
+        ?: tx.note
+
+    val bandMatches = atParty.filter { Math.abs(-it.amount - absAmt) <= tol && it.category.equals(tx.category, true) }
+    val bandConflict = atParty.any {
+        Math.abs(-it.amount - absAmt) <= tol && it.category.isNotEmpty() && !it.category.equals(tx.category, true)
+    }
+    val alreadyPartyWide = existingRules.any {
+        it.party.equals(tx.party.trim(), ignoreCase = true) && it.amount == null && it.category.equals(tx.category, true)
+    }
+
+    if (bandMatches.size >= 2 && !bandConflict && !alreadyPartyWide) {
+        return Rule(amount = null, party = tx.party.trim(), note = bestNote.trim(), category = tx.category)
+    }
+    if (exactMatches.isNotEmpty() && !sameAmtConflict && !alreadyExact) {
+        return Rule(amount = absAmt, party = tx.party.trim(), note = bestNote.trim(), category = tx.category)
+    }
+    return null
+}
+
+/**
+ * Naye payment par pehle Rule, phir exact usual, phir same dukaan + similar amount,
+ * aur aakhir me chhoti recurring rakam + same time-of-day (±2h, >=3 baar) se smart auto-tag nikaalta hai.
+ */
+fun smartHabitMatch(history: List<Tx>, rules: List<Rule>, names: Map<String, String>, tx: Tx): Pair<String, String>? {
+    if (tx.amount >= 0) return null
+    matchRule(rules, tx)?.let { return it.note to it.category }
+    usual(history, tx)?.let { return it.note to it.category }
+
+    val absAmt = -tx.amount
+    if (tx.party.isNotBlank()) {
+        val tol = absAmt * 35L / 100L + 500L
+        val shopHits = history.filter {
+            it.amount < 0 && it.party.equals(tx.party, ignoreCase = true) &&
+                it.note.isNotBlank() && it.category !in nonHabitCats &&
+                Math.abs(-it.amount - absAmt) <= tol
+        }
+        if (shopHits.size >= 2) {
+            val topCat = shopHits.groupingBy { it.category }.eachCount().maxByOrNull { it.value }
+            if (topCat != null && topCat.value * 2 > shopHits.size) {
+                val topNote = shopHits.firstOrNull { it.category == topCat.key }?.note ?: topCat.key.lowercase()
+                return topNote to topCat.key
+            }
+        }
+    }
+
+    // Chhota daily spend (e.g. ₹10-₹100) same hour window (±2h) me 3+ baar same category raha ho
+    if (absAmt <= 10_000L) {
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = tx.time }
+        val h = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val timeHits = history.filter {
+            if (it.amount >= 0 || -it.amount != absAmt || it.category in nonHabitCats || it.note.isBlank()) return@filter false
+            val oh = java.util.Calendar.getInstance().apply { timeInMillis = it.time }.get(java.util.Calendar.HOUR_OF_DAY)
+            val diff = Math.abs(h - oh)
+            minOf(diff, 24 - diff) <= 2
+        }
+        if (timeHits.size >= 3) {
+            val topCat = timeHits.groupingBy { it.category }.eachCount().maxByOrNull { it.value }
+            if (topCat != null && topCat.value * 3 >= timeHits.size * 2) {
+                val topNote = timeHits.firstOrNull { it.category == topCat.key }?.note ?: topCat.key.lowercase()
+                return topNote to topCat.key
+            }
+        }
+    }
+
+    if (tx.party.isNotBlank()) {
+        val name = findName(names, tx.party) ?: tx.party
+        val nc = nameCategory(name)
+        if (nc.isNotEmpty()) return "" to nc
+    }
+    return null
+}
+
+/** Roz/lagbhag roz ke chhote kharche (<=₹500) jo pichle 14 din me 3+ alag dino par hue par aaj abhi tak add nahi hue. */
+fun detectForgottenHabits(txs: List<Tx>, now: Long): List<ForgottenHabit> {
+    val dayMs = 86_400_000L
+    val cal = java.util.Calendar.getInstance().apply {
+        timeInMillis = now
+        set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+    }
+    val todayStart = cal.timeInMillis
+    val currentHour = java.util.Calendar.getInstance().apply { timeInMillis = now }.get(java.util.Calendar.HOUR_OF_DAY)
+    val recent = txs.filter { it.amount < 0 && -it.amount <= 50_000L && !it.skip && it.category !in (nonHabitCats + "Bill") && it.time in (now - 14 * dayMs)..now }
+    val todayCats = txs.filter { it.time >= todayStart && it.amount < 0 && !it.skip }.map { it.category }.toSet()
+
+    val out = mutableListOf<ForgottenHabit>()
+    for ((cat, list) in recent.groupBy { it.category }) {
+        if (cat in todayCats) continue
+        val dayCount = list.map { (it.time / dayMs) }.distinct().size
+        if (dayCount < 3) continue
+        val hours = list.map { java.util.Calendar.getInstance().apply { timeInMillis = it.time }.get(java.util.Calendar.HOUR_OF_DAY) }.sorted()
+        val typicalHour = hours[hours.size / 2]
+        if (dayCount < 5 && currentHour < (typicalHour - 1).coerceAtLeast(8)) continue
+        val amts = list.map { -it.amount }.sorted()
+        val medAmt = amts[amts.size / 2]
+        val topNote = list.mapNotNull { it.note.takeIf(String::isNotBlank) }
+            .groupingBy { it.lowercase() }.eachCount().maxByOrNull { it.value }?.key
+            ?.replaceFirstChar(Char::uppercase) ?: cat
+        val topParty = list.mapNotNull { it.party.takeIf(String::isNotBlank) }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key.orEmpty()
+        out += ForgottenHabit(cat, topNote, medAmt, topParty, typicalHour, dayCount)
+    }
+    return out.sortedByDescending { it.count14d }.take(3)
+}
+
+fun timeOfDayBuckets(txs: List<Tx>): List<TimeBucket> {
+    val spends = txs.filter { it.amount < 0 && !it.skip && it.category != "Loan" }
+    val cal = java.util.Calendar.getInstance()
+    val defs = listOf(
+        Triple("morning", "Morning", "6 AM – 12 PM") to (6..11),
+        Triple("afternoon", "Afternoon", "12 PM – 5 PM") to (12..16),
+        Triple("evening", "Evening", "5 PM – 9 PM") to (17..20),
+        Triple("night", "Night", "9 PM – 6 AM") to (21..23)
+    )
+    return defs.map { (meta, range) ->
+        val items = spends.filter {
+            cal.timeInMillis = it.time
+            val h = cal.get(java.util.Calendar.HOUR_OF_DAY)
+            if (meta.first == "night") (h >= 21 || h <= 5) else h in range
+        }
+        val topCat = items.groupBy { it.category.ifEmpty { "Other" } }
+            .maxByOrNull { (_, l) -> -l.sumOf { it.amount } }?.key.orEmpty()
+        TimeBucket(meta.first, meta.second, meta.third, -items.sumOf { it.amount }, items.size, topCat)
+    }
+}
+
+private fun isFixedLike(tx: Tx): Boolean =
+    tx.skip || (tx.category in fixedCats && -tx.amount >= 50_000L)
+
+/** Weighted month-end forecast: fixed/one-off bills ko variable daily pace se alag ginta hai. */
+fun smartMonthForecast(txs: List<Tx>, names: Map<String, String>, budget: Long, now: Long): SmartForecast {
+    val cal = java.util.Calendar.getInstance().apply { timeInMillis = now }
+    val daysInMonth = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+    val day = cal.get(java.util.Calendar.DAY_OF_MONTH).coerceAtLeast(1)
+    val daysLeft = (daysInMonth - day).coerceAtLeast(0)
+    val remInclToday = (daysLeft + 1).coerceAtLeast(1)
+
+    val mStart = CalendarStartOfMonth(now)
+    val mEnd = java.util.Calendar.getInstance().apply {
+        timeInMillis = mStart
+        add(java.util.Calendar.MONTH, 1)
+    }.timeInMillis
+
+    val monthTxs = txs.filter { it.time >= mStart && it.time <= now }
+    val monthTotal = spent(monthTxs)
+    val monthSpends = monthTxs.filter { it.amount < 0 && it.category != "Loan" && !it.skip }
+    val fixedPaid = -monthSpends.filter(::isFixedLike).sumOf { it.amount }
+    val varMonth = (monthTotal - fixedPaid).coerceAtLeast(0L)
+
+    val weekAgo = maxOf(mStart, now - 6 * 86_400_000L)
+    val weekDays = (((now - weekAgo) / 86_400_000L).toInt() + 1).coerceIn(1, 7)
+    val var7 = spent(txs.filter { it.time >= weekAgo && it.time <= now && !isFixedLike(it) })
+
+    val rateMonth = varMonth.toDouble() / day
+    val rate7 = var7.toDouble() / weekDays
+    val varPace = if (day >= 3) (0.55 * rateMonth + 0.45 * rate7).toLong() else rateMonth.toLong()
+
+    val upcomingBills = detectRecurring(txs, names, now, 50_000L)
+        .filter { it.nextDueTime in (now + 1) until mEnd }
+        .sumOf { it.amount }
+
+    val projected = (monthTotal + varPace * daysLeft + upcomingBills).coerceAtLeast(monthTotal)
+    val naive = if (day > 0) monthTotal * daysInMonth / day else monthTotal
+    val safePerDay = if (budget > 0) (budget - monthTotal - upcomingBills).coerceAtLeast(0L) / remInclToday else null
+    return SmartForecast(
+        spentSoFar = monthTotal,
+        fixedPaid = fixedPaid,
+        variablePacePerDay = varPace,
+        upcomingBills = upcomingBills,
+        projectedMonthEnd = projected,
+        naiveLinear = naive,
+        safePerDay = safePerDay,
+        budget = budget,
+        daysElapsed = day,
+        daysLeft = daysLeft,
+        onTrack = budget <= 0 || projected <= budget
+    )
+}
+
+private fun CalendarStartOfMonth(now: Long): Long = java.util.Calendar.getInstance().apply {
+    timeInMillis = now
+    set(java.util.Calendar.DAY_OF_MONTH, 1)
+    set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+}.timeInMillis
+
+/** Category limits ko auto-suggest karta hai: pichle kharch ya monthly budget ke hisaab se (₹100 round). */
+fun suggestCategoryLimits(txs: List<Tx>, budget: Long, now: Long): Map<String, Limit> {
+    val mStart = CalendarStartOfMonth(now)
+    val pastStart = java.util.Calendar.getInstance().apply {
+        timeInMillis = mStart
+        add(java.util.Calendar.MONTH, -2)
+    }.timeInMillis
+    val recentByCat = txs.filter { it.time >= pastStart && it.time <= now && it.amount < 0 && !it.skip && it.category !in nonHabitCats }
+        .groupBy { it.category }
+        .mapValues { (_, list) ->
+            val months = list.map {
+                val c = java.util.Calendar.getInstance().apply { timeInMillis = it.time }
+                c.get(java.util.Calendar.YEAR) * 12 + c.get(java.util.Calendar.MONTH)
+            }.distinct().size.coerceAtLeast(1)
+            -list.sumOf { it.amount } / months
+        }.filterValues { it >= 5_000L }
+
+    if (recentByCat.isEmpty()) return emptyMap()
+    val planLines = makePlan(recentByCat, budget)
+    return planLines.filter { it.plan >= 10_000L }.take(8).associate { line ->
+        val rounded = ((line.plan + 5_000L) / 10_000L).coerceAtLeast(1L) * 10_000L
+        line.category to Limit(rounded, "1M")
+    }
+}
+
+fun buildAutopilotReport(
+    txs: List<Tx>,
+    names: Map<String, String>,
+    rules: List<Rule>,
+    budget: Long,
+    limits: Map<String, Limit>,
+    now: Long
+): AutopilotReport {
+    val cal = java.util.Calendar.getInstance().apply { timeInMillis = now }
+    val mStart = CalendarStartOfMonth(now)
+    val daysElapsed = cal.get(java.util.Calendar.DAY_OF_MONTH).coerceAtLeast(1)
+    val daysInMonth = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+    val forecast = smartMonthForecast(txs, names, budget, now)
+
+    val monthSpends = txs.filter { it.time >= mStart && it.time <= now && it.amount < 0 && !it.skip && it.category != "Loan" }
+    val catSet = (monthSpends.map { it.category.ifEmpty { "Other" } } + limits.keys).distinct()
+    val paces = catSet.map { cat ->
+        val lim = limits[cat]
+        val pStart = if (lim != null) periodStart(lim.period, now) else mStart
+        val pSpent = spentIn(txs, cat, pStart)
+        val mCatSpent = spentIn(txs, cat, mStart)
+        val nonFixedCat = -monthSpends.filter { it.category.ifEmpty { "Other" } == cat && !isFixedLike(it) }.sumOf { it.amount }
+        val fixedCat = (mCatSpent - nonFixedCat).coerceAtLeast(0L)
+        val projected = fixedCat + nonFixedCat * daysInMonth / daysElapsed
+        val safeDay = lim?.let { (it.amount - pSpent).coerceAtLeast(0L) / forecast.daysLeft.coerceAtLeast(1).coerceAtLeast(1) }
+        val overshoot = lim != null && (pSpent > lim.amount || (lim.period == "1M" && projected > lim.amount))
+        CategoryPace(cat, pSpent, lim?.amount, lim?.period ?: "1M", projected, safeDay, overshoot)
+    }.sortedWith(compareByDescending<CategoryPace> { it.limit != null }.thenByDescending { it.spent })
+
+    val recent30 = txs.filter { it.time >= now - 30 * 86_400_000L && it.time <= now }
+    val buckets = timeOfDayBuckets(monthSpends.ifEmpty { recent30 })
+    val hourMap = (monthSpends.ifEmpty { recent30 }).filter { it.amount < 0 && !it.skip && it.category != "Loan" }.groupBy {
+        java.util.Calendar.getInstance().apply { timeInMillis = it.time }.get(java.util.Calendar.HOUR_OF_DAY)
+    }.mapValues { (_, l) -> -l.sumOf { it.amount } }
+    val peak = hourMap.maxByOrNull { it.value }
+
+    var wdSum = 0L; var weSum = 0L
+    val wdDays = HashSet<Long>(); val weDays = HashSet<Long>()
+    for (tx in (monthSpends.ifEmpty { recent30 }).filter { it.amount < 0 && !it.skip && it.category != "Loan" }) {
+        val c = java.util.Calendar.getInstance().apply { timeInMillis = tx.time }
+        val dow = c.get(java.util.Calendar.DAY_OF_WEEK)
+        val dk = tx.time / 86_400_000L
+        if (dow == java.util.Calendar.SATURDAY || dow == java.util.Calendar.SUNDAY) { weSum += -tx.amount; weDays += dk }
+        else { wdSum += -tx.amount; wdDays += dk }
+    }
+    val wdAvg = if (wdDays.isEmpty()) 0L else wdSum / wdDays.size
+    val weAvg = if (weDays.isEmpty()) 0L else weSum / weDays.size
+
+    val topMerchants = monthSpends.filter { it.party.isNotBlank() }.groupBy { it.party }.map { (party, list) ->
+        val topCat = list.groupingBy { it.category.ifEmpty { "Other" } }.eachCount().maxByOrNull { it.value }?.key ?: "Other"
+        MerchantStat(party, findName(names, party) ?: party, -list.sumOf { it.amount }, list.size, topCat)
+    }.sortedByDescending { it.total }.take(5)
+
+    val smalls = monthSpends.filter { -it.amount <= 10_000L }
+    val smallTotal = -smalls.sumOf { it.amount }
+    val smallEst = smallTotal * daysInMonth / daysElapsed
+
+    return AutopilotReport(
+        generatedAt = now,
+        forecast = forecast,
+        categoryPaces = paces,
+        timeBuckets = buckets,
+        peakHour = peak?.key,
+        peakHourAmount = peak?.value ?: 0L,
+        weekdayAvgPerDay = wdAvg,
+        weekendAvgPerDay = weAvg,
+        topMerchants = topMerchants,
+        smallSpendCount = smalls.size,
+        smallSpendTotal = smallTotal,
+        smallSpendPerMonthEst = smallEst,
+        forgottenToday = detectForgottenHabits(txs, now),
+        autoRuleCount = rules.size,
+        unnamedCount = txs.count { it.time >= mStart && it.open }
+    )
+}
+
+/** User & personal AI agent ke liye compact structured briefing text + JSON metrics. */
+fun formatAgentBrief(r: AutopilotReport, dateLabel: String): String = buildString {
+    fun rs(p: Long) = "₹" + (Math.abs(p) / 100)
+    val f = r.forecast
+    appendLine("GULLAK AUTOPILOT BRIEF ($dateLabel)")
+    appendLine("Month Spent: ${rs(f.spentSoFar)} (Day ${f.daysElapsed}, ${f.daysLeft}d left)")
+    appendLine("Smart Month-End Prediction: ${rs(f.projectedMonthEnd)}" +
+        if (f.budget > 0) " vs Budget ${rs(f.budget)} (${if (f.onTrack) "ON TRACK" else "OVER BY ${rs(f.projectedMonthEnd - f.budget)}"})" else "")
+    f.safePerDay?.let { appendLine("Safe Daily Spend Left: ${rs(it)}/day | Variable Pace: ${rs(f.variablePacePerDay)}/day") }
+    if (f.upcomingBills > 0) appendLine("Expected Recurring Bills Left This Month: ${rs(f.upcomingBills)}")
+    appendLine()
+    appendLine("TIME-OF-DAY SPENDING:")
+    r.timeBuckets.forEach { b ->
+        val top = if (b.topCategory.isNotEmpty()) " (${b.topCategory})" else ""
+        appendLine("- ${b.label} (${b.hours}): ${rs(b.amount)} across ${b.count} tx$top")
+    }
+    r.peakHour?.let { h ->
+        val ampm = if (h == 0) "12 AM" else if (h < 12) "$h AM" else if (h == 12) "12 PM" else "${h - 12} PM"
+        appendLine("- Peak Hour: $ampm (${rs(r.peakHourAmount)}) | Weekday avg ${rs(r.weekdayAvgPerDay)}/d vs Weekend ${rs(r.weekendAvgPerDay)}/d")
+    }
+    if (r.categoryPaces.isNotEmpty()) {
+        appendLine()
+        appendLine("CATEGORIES (DECIDED BUDGETS & PACE):")
+        r.categoryPaces.take(8).forEach { c ->
+            val limStr = c.limit?.let { " / Limit ${rs(it)}" } ?: ""
+            val risk = if (c.willOvershoot) " [RISK: proj ${rs(c.projected)}]" else " [proj ${rs(c.projected)}]"
+            appendLine("- ${c.category}: ${rs(c.spent)}$limStr$risk")
+        }
+    }
+    if (r.topMerchants.isNotEmpty()) {
+        appendLine()
+        appendLine("TOP MERCHANTS / SHOPS:")
+        r.topMerchants.forEach { m -> appendLine("- ${m.displayName}: ${rs(m.total)} (${m.count}x, ${m.topCategory})") }
+    }
+    if (r.smallSpendCount > 0) {
+        appendLine()
+        appendLine("SMALL IMPULSE SPENDS (<=₹100): ${r.smallSpendCount}x = ${rs(r.smallSpendTotal)} (~${rs(r.smallSpendPerMonthEst)}/mo)")
+    }
+    if (r.forgottenToday.isNotEmpty()) {
+        appendLine()
+        appendLine("POSSIBLE FORGOTTEN TODAY: " + r.forgottenToday.joinToString { "${it.note} ~${rs(it.amount)}" })
+    }
+}

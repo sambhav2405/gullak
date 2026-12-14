@@ -47,7 +47,11 @@ object Alerts {
         val who = if (name.isEmpty()) "" else (if (t.amount < 0) " to " else " from ") + name
         val left = t.balance?.let { " Balance ${money(it)}" }.orEmpty()
         val b = base(c).setContentTitle("${money(t.amount)} $dir$who").setContentIntent(quick(c, t.id))
-        if (t.note.isNotEmpty()) b.setContentText("Saved as ${t.note}.$left")
+        if (t.note.isNotEmpty()) {
+            b.setContentText("Auto-tagged: ${t.note} (${t.category}).$left")
+            val icon = Icon.createWithResource(c, R.drawable.ic_note)
+            b.addAction(Notification.Action.Builder(icon, "Change", quick(c, t.id)).build())
+        }
         else if (t.amount > 0) {
             b.setContentText("Account ••${t.account}.$left")
             val icon = Icon.createWithResource(c, R.drawable.ic_note)

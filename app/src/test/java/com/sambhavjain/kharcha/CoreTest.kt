@@ -945,4 +945,75 @@ class CoreTest {
 
         assertTrue(parseStatement("12-12-2026\nLecture at 10.00 AM\nChapter 1.00 Introduction\nPin 322230").isEmpty())
     }
+
+    @Test fun autopilotHabitsForecastAndBriefing() {
+        val cal = java.util.Calendar.getInstance()
+        cal.set(2026, java.util.Calendar.DECEMBER, 10, 17, 15, 0)
+        val now = cal.timeInMillis
+        val day = 86_400_000L
+
+        fun atDayHour(dom: Int, hr: Int, id: Long, amt: Long, party: String, note: String, cat: String, skip: Boolean = false): Tx {
+            val c = java.util.Calendar.getInstance().apply {
+                set(2026, java.util.Calendar.DECEMBER, dom, hr, 10, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            return Tx(id, c.timeInMillis, -amt, "8612", party = party, note = note, category = cat, skip = skip)
+        }
+
+        // 1. Learn exact shop+amount rule after 2 confirmations, then promote to party rule on 3rd similar amount
+        val h1 = atDayHour(7, 17, 1, 2000L, "sharmatea@okicici", "chai", "Chai")
+        val h2 = atDayHour(8, 17, 2, 2000L, "sharmatea@okicici", "chai", "Chai")
+        val exactLearned = learnHabitRule(listOf(h1), emptyList(), h2)
+        assertNotNull(exactLearned)
+        assertEquals("Chai", exactLearned!!.category)
+        assertEquals(2000L, exactLearned.amount)
+
+        val h3 = atDayHour(9, 17, 3, 2500L, "sharmatea@okicici", "chai", "Chai")
+        val bandLearned = learnHabitRule(listOf(h1, h2), listOf(exactLearned), h3)
+        assertNotNull(bandLearned)
+        assertNull(bandLearned!!.amount)
+        assertEquals("sharmatea@okicici", bandLearned.party)
+
+        // New payment of ₹25 at same shop auto-matches Chai; new ₹20 around 5 PM auto-matches Chai via time-of-day
+        val incomingShop = atDayHour(10, 18, 4, 2500L, "sharmatea@okicici", "", "")
+        assertEquals("chai" to "Chai", smartHabitMatch(listOf(h1, h2, h3), listOf(bandLearned), emptyMap(), incomingShop))
+
+        val incomingTime = atDayHour(10, 17, 5, 2000L, "newtapri@ybl", "", "")
+        val exactTimeHistory = listOf(
+            atDayHour(5, 17, 11, 2000L, "a@ybl", "chai", "Chai"),
+            atDayHour(6, 17, 12, 2000L, "b@ybl", "chai", "Chai"),
+            atDayHour(8, 16, 13, 2000L, "c@ybl", "chai", "Chai"),
+            atDayHour(9, 18, 14, 2000L, "d@ybl", "chai", "Chai")
+        )
+        assertEquals("chai" to "Chai", smartHabitMatch(exactTimeHistory, emptyList(), emptyMap(), incomingTime))
+
+        // 2. Forgotten daily habit detection (seen 4 days, not logged yet today at 5:15 PM)
+        val txsForHabit = listOf(
+            atDayHour(2, 17, 20, 1500000L, "landlord@sbi", "Rent", "Bill", skip = true),
+            atDayHour(4, 17, 21, 2000L, "sharmatea@okicici", "chai", "Chai"),
+            atDayHour(5, 17, 22, 2000L, "sharmatea@okicici", "chai", "Chai"),
+            atDayHour(6, 17, 23, 2000L, "sharmatea@okicici", "chai", "Chai"),
+            atDayHour(8, 17, 24, 2000L, "sharmatea@okicici", "chai", "Chai"),
+            atDayHour(9, 22, 25, 25000L, "zomato@ybl", "Dinner", "Food")
+        )
+        val forgotten = detectForgottenHabits(txsForHabit, now)
+        assertEquals(1, forgotten.size)
+        assertEquals("Chai", forgotten[0].category)
+        assertEquals(2000L, forgotten[0].amount)
+
+        // 3. Smart forecast excludes one-off Rent from daily multiplier & tracks time buckets
+        val f = smartMonthForecast(txsForHabit, emptyMap(), budget = 500000L, now = now)
+        assertEquals(33000L, f.spentSoFar) // skips skip=true Rent
+        assertTrue(f.projectedMonthEnd in 33000L..250000L)
+
+        val limits = mapOf("Chai" to Limit(5000L, "1M"), "Food" to Limit(20000L, "1M"))
+        val report = buildAutopilotReport(txsForHabit, mapOf("sharmatea@okicici" to "Sharma Chai"), listOf(bandLearned), 500000L, limits, now)
+        assertEquals("night", report.timeBuckets.maxByOrNull { it.amount }?.id)
+        assertEquals("evening", report.timeBuckets.maxByOrNull { it.count }?.id)
+        assertEquals(8000L, report.timeBuckets.first { it.id == "evening" }.amount)
+        val brief = formatAgentBrief(report, "10 Dec 2026")
+        assertTrue(brief.contains("GULLAK AUTOPILOT BRIEF"))
+        assertTrue(brief.contains("Evening"))
+        assertTrue(brief.contains("Chai"))
+    }
 }

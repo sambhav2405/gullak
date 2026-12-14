@@ -364,7 +364,7 @@ class MainActivity : FragmentActivity() {
             if (showTour) {
                 prefs.edit().putBoolean("tourDone", true).apply()
                 showTour = false
-            } else if (tab == "trail") tab = "list" else if (tab == "udhaar" || tab == "recurring") tab = "stats" else { find = ""; tab = "home" }
+            } else if (tab == "trail") tab = "list" else if (tab == "udhaar" || tab == "recurring" || tab == "autopilot") tab = "stats" else { find = ""; tab = "home" }
         }
         if (showTour) {
             FeatureTour {
@@ -384,6 +384,7 @@ class MainActivity : FragmentActivity() {
                         "cash" -> Cash(app)
                         "stats" -> Stats(app)
                         "analysis" -> Analysis(app)
+                        "autopilot" -> AutopilotScreen(app)
                         "rules" -> Rules(app)
                         "gap" -> GapScreen(app)
                         "udhaar" -> UdhaarScreen(app)
@@ -445,7 +446,7 @@ class MainActivity : FragmentActivity() {
                     Spacer(Modifier.height(120.dp))
                 }
             }
-            NavBar(if (tab == "analysis") "stats" else if (tab == "trail") "list" else tab, { find = ""; tab = it }, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+            NavBar(if (tab == "analysis" || tab == "autopilot") "stats" else if (tab == "trail") "list" else tab, { find = ""; tab = it }, Modifier.align(Alignment.BottomCenter).padding(12.dp))
         }
         scanned?.let { raw -> parseUpiQr(raw)?.let { p -> PayDialog(raw, p, findName(app.names, p.upi)) { scanned = null } } }
         locked?.let { uri ->
@@ -471,7 +472,13 @@ class MainActivity : FragmentActivity() {
             Dialog({ editing = null }, DialogProperties(usePlatformDefaultWidth = false)) {
                 Box(Modifier.fillMaxWidth().padding(top = 40.dp), contentAlignment = Alignment.BottomCenter) {
                     AddSheet(x, app.txs, app.cats, findName(app.names, x.party).orEmpty(),
-                        { note, cat, name -> store.setName(x.party, name); store.edit(x.id, note, cat); editing = null; Thread { Alerts.checkBudget(this@MainActivity) }.start() },
+                        { note, cat, name ->
+                            store.setName(x.party, name)
+                            val learned = store.editAndLearn(x.id, note, cat)
+                            editing = null
+                            if (learned != null) Toast.makeText(this@MainActivity, "Auto-learned habit: ${learned.note} (${learned.category})", Toast.LENGTH_SHORT).show()
+                            Thread { Alerts.checkBudget(this@MainActivity) }.start()
+                        },
                         { store.addCategory(it) }, { store.delete(x.id); editing = null },
                         { store.setSkip(x.id, it); editing = null; Toast.makeText(this@MainActivity, if (it) "Kept as separate money" else "Counted in budget again", Toast.LENGTH_SHORT).show() },
                         { trailOf = x.id; trailSession.resetFor(x); tab = "trail"; editing = null },

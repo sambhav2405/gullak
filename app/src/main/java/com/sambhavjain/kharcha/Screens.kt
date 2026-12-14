@@ -205,6 +205,8 @@ fun Home(app: App) {
         Cta("+ Cash / Udhaar", t.card, Modifier.weight(1f)) { app.go("cash") }
     }
 
+    AutopilotCard(app)
+
     if (effBudget > 0) Puff(Modifier.fillMaxWidth().padding(top = 12.dp), onClick = { app.go("stats") }, padding = PaddingValues(16.dp, 12.dp)) {
         Column {
             Row(Modifier.padding(bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -321,12 +323,14 @@ fun Stats(app: App) {
     val green = if (t.dark) t.mint else Color(0xFF0E7C58)
 
     Heading("Insights & Plan")
-    ChipRow(listOf("Summary", "Date & Hisab", "Save & Bills"), subTab) { subTab = it }
+    ChipRow(listOf("Summary", "Autopilot", "Date & Hisab", "Save & Bills"), subTab) { subTab = it }
     Spacer(Modifier.height(6.dp))
 
     fun open(word: String) { app.find = word; app.go("list") }
 
-    if (subTab == "Summary") {
+    if (subTab == "Autopilot") {
+        AutopilotScreen(app, showHeader = false)
+    } else if (subTab == "Summary") {
         val periodOptions = buildList {
             if (app.trackFrom > 0) add("Since start")
             addAll(listOf("7 days", "Month", "Year"))
