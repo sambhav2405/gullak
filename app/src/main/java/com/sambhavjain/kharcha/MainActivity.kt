@@ -52,7 +52,22 @@ class MainActivity : FragmentActivity() {
     private var locked by mutableStateOf<Uri?>(null)
     private var report by mutableStateOf<Store.Report?>(null)
     private var importing by mutableStateOf(false)
-    private var tab by mutableStateOf("home")
+    private var tabState by mutableStateOf("home")
+    /** पिछले पन्ने: Back एक-एक करके इन पर लौटता है, खाली हो तो Home, Home पर app बंद */
+    private val backStack = mutableListOf<String>()
+    private var tab: String
+        get() = tabState
+        set(v) {
+            if (v == tabState) return
+            if (v == "home") backStack.clear()
+            else { backStack.remove(v); backStack.add(tabState); while (backStack.size > 12) backStack.removeAt(0) }
+            tabState = v
+        }
+    private fun goBack() {
+        find = ""
+        val prev = backStack.removeLastOrNull()
+        tabState = prev ?: "home"
+    }
     private var statsSubTab by mutableStateOf("Overview")
     private var editing by mutableStateOf<Tx?>(null)
     private var find by mutableStateOf("")
@@ -266,6 +281,10 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         appLockEnabled = getSharedPreferences("p", 0).getBoolean("appLock", false)
         NavCfg.load(this)
+        savedInstanceState?.let { b ->
+            b.getString("tab")?.let { tabState = it }
+            backStack.clear(); backStack.addAll(b.getStringArrayList("backStack").orEmpty())
+        }
         unlocked = !appLockEnabled
         enableEdgeToEdge()
         refresh()
@@ -277,6 +296,11 @@ class MainActivity : FragmentActivity() {
         Reminder.schedule(this)
         setContent { Root() }
         handleShared(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("tab", tabState); outState.putStringArrayList("backStack", ArrayList(backStack))
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -477,7 +501,7 @@ class MainActivity : FragmentActivity() {
             if (showTour) {
                 prefs.edit().putBoolean("tourDone", true).apply()
                 showTour = false
-            } else if (tab == "trail") tab = "list" else if (tab == "udhaar" || tab == "recurring" || tab == "autopilot") tab = "stats" else { find = ""; tab = "home" }
+            } else goBack()
         }
         if (showTour) {
             FeatureTour {
