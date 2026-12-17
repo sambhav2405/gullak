@@ -76,7 +76,6 @@ class MainActivity : FragmentActivity() {
             val result = runCatching {
                 val entries = parseStatement(Statement.read(this, uri, password))
                 require(entries.isNotEmpty()) { "No payments or expenses found in this file" }
-                if (contentResolver.getType(uri).orEmpty().startsWith("image/")) Receipts.save(this, uri)
                 Store.get(this).applyStatement(entries)
             }
             runOnUiThread {
@@ -267,7 +266,6 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         appLockEnabled = getSharedPreferences("p", 0).getBoolean("appLock", false)
         NavCfg.load(this)
-        Thread { Receipts.cleanup(this) }.start()
         unlocked = !appLockEnabled
         enableEdgeToEdge()
         refresh()

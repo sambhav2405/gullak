@@ -260,28 +260,51 @@ class PayListener : NotificationListenerService() {
     }
 }
 
-/** खर्च की photo / screenshot: छोटी करके रखी जाती है (चुनी हुई दिनों तक), फिर अपने आप मिट जाती है. 0 = रखना नहीं */
-object Receipts {
-    private fun dir(c: Context) = java.io.File(c.filesDir, "receipts").apply { mkdirs() }
-    fun keepDays(c: Context) = c.getSharedPreferences("p", 0).getInt("photoKeepDays", 0)
-    fun setKeepDays(c: Context, d: Int) { c.getSharedPreferences("p", 0).edit().putInt("photoKeepDays", d).apply(); cleanup(c) }
+/** खर्च की photo या app का screenshot -> (category, note). सब phone पर, photo रखी नहीं जाती */
+object PhotoGuess {
+    private val rules = listOf(
+        "Chai" to listOf("tea", "coffee", "chai", "cup", "mug", "drink", "beverage", "juice", "milk", "lassi", "smoothie", "cocktail", "espresso", "latte", "cappuccino"),
+        "Nashta" to listOf("snack", "samosa", "fast food", "junk food", "sandwich", "burger", "chips", "french fries", "bread", "pastry", "cookie", "biscuit", "popcorn", "noodle"),
+        "Food" to listOf("dish", "food", "meal", "cuisine", "curry", "rice", "pizza", "dessert", "sweet", "bakery", "restaurant", "plate", "tableware", "lunch", "dinner", "breakfast", "thali", "recipe"),
+        "Sabzi" to listOf("vegetable", "fruit", "produce", "tomato", "onion", "potato", "banana", "apple"),
+        "Travel" to listOf("taxi", "car", "vehicle", "rickshaw", "bus", "train", "motorcycle", "scooter", "metro", "airplane", "road", "traffic", "bicycle"),
+        "Sehat" to listOf("medicine", "pill", "tablet", "pharmacy", "syringe"),
+        "Shopping" to listOf("clothing", "shoe", "footwear", "bag", "dress", "fashion", "jeans"),
+    )
 
-    fun save(c: Context, uri: Uri) {
-        if (keepDays(c) == 0) return
-        runCatching {
-            val src = ImageDecoder.createSource(c.contentResolver, uri)
-            val bmp = ImageDecoder.decodeBitmap(src) { dec, info, _ ->
-                dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val big = maxOf(info.size.width, info.size.height)
-                if (big > 900) dec.setTargetSampleSize(big / 900 + 1)
-            }
-            java.io.File(dir(c), "${System.currentTimeMillis()}.jpg").outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 45, it) }
+    /** ML Kit के labels से category. ऊपर वाली पहले जीतती है; कुछ पक्का न हो तो null */
+    fun categoryFromLabels(labels: List<String>): Pair<String, String>? {
+        val low = labels.map { it.lowercase() }
+        for ((cat, words) in rules) {
+            val hit = low.firstOrNull { l -> words.any { w -> l == w || l.contains(w) } } ?: continue
+            return cat to (if (cat == "Chai" && hit.contains("coffee")) "coffee" else cat.lowercase())
         }
+        return null
     }
 
-    fun cleanup(c: Context) {
-        val days = keepDays(c)
-        val cutoff = if (days > 0) System.currentTimeMillis() - days * 86_400_000L else Long.MAX_VALUE
-        dir(c).listFiles()?.forEach { f -> if (days < 0) return@forEach; if (f.lastModified() < cutoff || days == 0) f.delete() }
+    /** screenshot / बिल / board पर लिखे नाम (Uber, Zomato, "Chai"...) से category */
+    fun categoryFromText(text: String): Pair<String, String>? {
+        val cat = nameCategory(text)
+        return if (cat.isEmpty()) null else cat to cat.lowercase()
+    }
+
+    /** काम background thread में, नतीजा main thread पर */
+    fun guess(c: Context, bmp: Bitmap, readText: Boolean, done: (Pair<String, String>?) -> Unit) {
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        Thread {
+            val result = runCatching {
+                val image = InputImage.fromBitmap(bmp, 0)
+                val fromText = runCatching {
+                    val rec = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                    try { categoryFromText(Tasks.await(rec.process(image)).text) } finally { rec.close() }
+                }.getOrNull()
+                fromText ?: if (readText) null else {
+                    val labeler = com.google.mlkit.vision.label.ImageLabeling.getClient(
+                        com.google.mlkit.vision.label.defaults.ImageLabelerOptions.Builder().setConfidenceThreshold(0.45f).build())
+                    try { categoryFromLabels(Tasks.await(labeler.process(image)).map { it.text }) } finally { labeler.close() }
+                }
+            }.getOrNull()
+            main.post { done(result) }
+        }.start()
     }
 }

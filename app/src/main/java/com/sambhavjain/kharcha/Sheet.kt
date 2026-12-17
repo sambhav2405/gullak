@@ -96,6 +96,33 @@ fun AddSheet(
                 ) { skip!!(!x.skip) }
             }
         }
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        var reading by remember(x.id) { mutableStateOf(false) }
+        fun applyGuess(g: Pair<String, String>?) {
+            reading = false
+            if (g == null) android.widget.Toast.makeText(ctx, "Could not tell what this is. Pick a category.", android.widget.Toast.LENGTH_LONG).show()
+            else { android.widget.Toast.makeText(ctx, "Saved as ${g.first}", android.widget.Toast.LENGTH_SHORT).show(); finish(g.second, g.first) }
+        }
+        val camera = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.TakePicturePreview()) { bmp ->
+            if (bmp != null) { reading = true; PhotoGuess.guess(ctx, bmp, false, ::applyGuess) }
+        }
+        val shot = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null) {
+                reading = true
+                runCatching {
+                    val bmp = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(ctx.contentResolver, uri)) { dec, info, _ ->
+                        dec.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                        val big = maxOf(info.size.width, info.size.height)
+                        if (big > 2000) dec.setTargetSampleSize(big / 2000 + 1)
+                    }
+                    PhotoGuess.guess(ctx, bmp, true, ::applyGuess)
+                }.onFailure { applyGuess(null) }
+            }
+        }
+        if (x.amount < 0) BtnRow(Modifier.padding(bottom = 10.dp)) {
+            Cta(if (reading) "Reading…" else "Photo of it", t.butter, Modifier.weight(1f).fillMaxHeight()) { if (!reading) runCatching { camera.launch(null) } }
+            Cta("App screenshot", t.card, Modifier.weight(1f).fillMaxHeight()) { if (!reading) shot.launch("image/*") }
+        }
         Field(note, { note = it; editedNote = true }, "Add a note (optional)")
         @OptIn(ExperimentalLayoutApi::class)
         FlowRow(Modifier.fillMaxWidth().padding(vertical = 4.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {

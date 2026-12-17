@@ -161,13 +161,8 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
     Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             T("Import a bank statement: PDF, screenshot or text, from any bank.", 13, color = t.dim)
-            Cta("Import PDF / Screenshot / Photo", t.butter, Modifier.fillMaxWidth(), act.statement)
+            Cta("Import PDF / Screenshot", t.butter, Modifier.fillMaxWidth(), act.statement)
             Cta("Paste mini statement text", t.card, Modifier.fillMaxWidth(), act.pasteStatement)
-            val ctxP = LocalContext.current
-            var keep by remember { mutableStateOf(Receipts.keepDays(ctxP)) }
-            Cta("Keep photo after reading: " + when (keep) { 0 -> "No, delete"; 7 -> "7 days"; 30 -> "30 days"; else -> "Always" }, t.card, Modifier.fillMaxWidth()) {
-                keep = when (keep) { 0 -> 7; 7 -> 30; 30 -> -1; else -> 0 }; Receipts.setKeepDays(ctxP, keep)
-            }
             Cta("? Why some payments are missed", t.card, Modifier.fillMaxWidth()) { showLayers = true }
             BtnRow {
                 Cta("Scan SMS", t.mint, Modifier.weight(1f).fillMaxHeight(), act.rescan)

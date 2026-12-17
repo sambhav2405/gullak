@@ -13,8 +13,8 @@ android {
         applicationId = "com.sambhavjain.kharcha"
         minSdk = 29
         targetSdk = 36
-        versionCode = 34
-        versionName = "4.4"
+        versionCode = 35
+        versionName = "4.5"
     }
     // own key for this app. Never print or commit keystore.properties / *.jks.
     val keys = Properties().apply { rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
@@ -58,5 +58,6 @@ dependencies {
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     // screenshot / scan की हुई statement को phone पर ही पढ़ने के लिए (internet नहीं चाहिए)
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:image-labeling:17.0.9")
     testImplementation("junit:junit:4.13.2")
 }
