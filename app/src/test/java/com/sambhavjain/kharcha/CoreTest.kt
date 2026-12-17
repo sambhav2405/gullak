@@ -1070,4 +1070,75 @@ class CoreTest {
         assertEquals(30L, detectFreshDeposit(listOf(depTx), now - 3600_000L, 0L, now)?.id)
         assertNull(detectFreshDeposit(listOf(depTx), now - 3600_000L, 30L, now))
     }
+
+    private val bobMini = """
+        Balance for Savings Account ending
+        with 8612 is
+        Available Balance: ₹ 95.71/-
+        Effective Balance: ₹ 95.71/-
+        Lien Amount: ₹ 0.00/-
+        Recent Transactions are as follows :
+        1. ₹ 28.00 Credited for
+        , UPI/793099434528/18:13:57/UPI/7413913352 2026-
+        12-13
+        2. ₹ 25.00 Debited for
+        , UPI/331560671138/14:36:38/UPI/parkplus.p 2026-12-
+        13
+        3. ₹ 1240.00 Debited for
+        , UPI/452329884683/14:21:25/UPI/8058274945 2026-
+        12-13
+        4. ₹ 580.51 Credited for
+        , UPI/116728353345/13:30:18/UPI/9783070631 2026-12-
+        13
+        5. ₹ 150.00 Credited for
+        , UPI/138377094682/13:12:21/UPI/8058274945 2026-
+        12-13
+    """.trimIndent()
+
+    @Test fun bobMiniStatementFromScreenshot() {
+        assertTrue(looksLikeMiniStatement(bobMini))
+        val e = parseStatement(bobMini)
+        assertEquals(5, e.size)
+        assertEquals(listOf(2800L, -2500L, -124000L, 58051L, 15000L), e.map { it.amount })
+        assertEquals("793099434528", e[0].ref)
+        assertEquals("7413913352", e[0].name)
+        assertEquals("parkplus.p", e[1].name)
+        assertEquals("8612", e[0].account)
+        // बाक़ी balance ऊपर से पीछे की ओर निकलता है
+        assertEquals(9571L, e[0].balance)
+        assertEquals(9571L - 2800L, e[1].balance)
+        assertEquals(9571L - 2800L + 2500L, e[2].balance)
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = e[0].time }
+        assertEquals(18, cal.get(java.util.Calendar.HOUR_OF_DAY))
+        assertEquals(13, cal.get(java.util.Calendar.DAY_OF_MONTH))
+        assertTrue(e.zipWithNext().all { (a, b) -> a.time > b.time })
+    }
+
+    @Test fun miniStatementWithOcrNoise() {
+        // OCR ने ₹ को "T" या "?" पढ़ा और लाइन अलग तरह तोड़ीं
+        val ocr = "Available Balance: T 95.71/-\n1. T 28.00 Credited for , UPI/793099434528/18:13:57/UPI/7413913352 2026-12-13 2. ? 25.00 Debited for , UPI/331560671138/14:36:38/UPI/parkplus.p 2026-12-13"
+        val e = parseStatement(ocr)
+        assertEquals(listOf(2800L, -2500L), e.map { it.amount })
+        assertEquals(9571L, e[0].balance)
+    }
+
+    @Test fun miniStatementMergesWithSmsByRef() {
+        val e = parseStatement(bobMini)
+        val sms = Tx(1, e[0].time, 2800, "8612", "7413913352", "793099434528", 9571)
+        val missing = notInApp(e, listOf(sms))
+        assertEquals(4, missing.size)
+        assertFalse(missing.any { it.ref == "793099434528" })
+    }
+
+    @Test fun moreAppAlerts() {
+        assertEquals(15000L to "Rahul Sharma", parseAppAlert("Rahul Sharma paid you \u20b9150"))
+        assertEquals(2800L to "Money received", parseAppAlert("Payment of \u20b928 received"))
+        assertEquals(2800L to "Money received", parseAppAlert("\u20b928.00 credited to your account"))
+        assertEquals(-2500L to "parkplus", parseAppAlert("Payment of \u20b925 to parkplus successful"))
+        assertEquals(-2500L to "Payment", parseAppAlert("You paid \u20b925"))
+        assertEquals(2800L to "Papa", parseAppAlert("Payment\nPapa has sent you \u20b928"))
+        assertNull(parseAppAlert("Rahul requested \u20b9150 from you"))
+        assertNull(parseAppAlert("Payment of \u20b9150 failed"))
+        assertNull(parseAppAlert("Win \u20b9500 cashback, offer ends today"))
+    }
 }

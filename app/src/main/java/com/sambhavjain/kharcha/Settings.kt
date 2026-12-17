@@ -101,7 +101,7 @@ private fun BudgetCard(budget: Long, alerts: Set<Int>, set: (Long, Set<Int>) -> 
 class SettingsActions(
     val apply: (Theme) -> Unit, val export: () -> Unit, val grant: () -> Unit, val test: () -> Unit, val rescan: () -> Unit,
     val setBudget: (Long, Set<Int>) -> Unit, val setReminder: (Boolean) -> Unit,
-    val statement: () -> Unit, val listenerSettings: () -> Unit, val setWeekly: (Boolean) -> Unit, val setWeekLimit: (Long) -> Unit,
+    val statement: () -> Unit, val pasteStatement: () -> Unit = {}, val listenerSettings: () -> Unit, val setWeekly: (Boolean) -> Unit, val setWeekLimit: (Long) -> Unit,
     val checkUpdate: () -> Unit = {}, val backup: () -> Unit = {}, val restore: () -> Unit = {},
     val trackFrom: Long = 0L, val setTrackFrom: (Long) -> Unit = {}, val guessOld: () -> Unit = {},
     val payGuardOn: Boolean = false, val setPayGuard: (Boolean) -> Unit = {}, val payGuardAccess: () -> Unit = {}, val testPayGuard: () -> Unit = {},
@@ -144,8 +144,10 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
     Heading("SMS & Statements")
     Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            T("Import any bank, ATM, card, or UPI PDF (protected PDFs ask password), or re-scan Bank SMS.", 13, color = t.dim)
-            Cta("Import Statement PDF", t.butter, Modifier.fillMaxWidth(), act.statement)
+            T("Import any bank, ATM, card or UPI statement: PDF, screenshot, or the mini statement text (SBI, Bank of Baroda, HDFC, PNB… any bank).", 13, color = t.dim)
+            Cta("Import PDF / Screenshot", t.butter, Modifier.fillMaxWidth(), act.statement)
+            Cta("Paste mini statement text", t.card, Modifier.fillMaxWidth(), act.pasteStatement)
+            T("Tip: banks often skip SMS for payments under ₹500. Open your bank's mini statement (WhatsApp banking, app or SMS), then Share it to Gullak, or copy it and tap Paste. Missing payments are found by UPI reference.", 12, color = t.dim)
             BtnRow {
                 Cta("Scan SMS", t.mint, Modifier.weight(1f).fillMaxHeight(), act.rescan)
                 Cta("Restore 1-Yr", t.card, Modifier.weight(1f).fillMaxHeight()) { confirmYearRestore = true }

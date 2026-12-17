@@ -13,8 +13,8 @@ android {
         applicationId = "com.sambhavjain.kharcha"
         minSdk = 29
         targetSdk = 36
-        versionCode = 31
-        versionName = "4.1"
+        versionCode = 32
+        versionName = "4.2"
     }
     // own key for this app. Never print or commit keystore.properties / *.jks.
     val keys = Properties().apply { rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
@@ -56,5 +56,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    // screenshot / scan की हुई statement को phone पर ही पढ़ने के लिए (internet नहीं चाहिए)
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     testImplementation("junit:junit:4.13.2")
 }

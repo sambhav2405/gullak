@@ -243,6 +243,7 @@ private val bobAtmRe = Regex("""^ATM/CASH/([^/]+)/.*$""", RegexOption.IGNORE_CAS
 private fun cleanName(s: String) = s.replace(Regex("""\s+"""), " ").trim(' ', ',').take(40)
 
 fun parseStatement(text: String): List<Entry> = when {
+    looksLikeMiniStatement(text) -> parseMiniStatement(text).ifEmpty { parseAnyStatement(text) }
     bobHeaderRe.containsMatchIn(text) -> parseBobStatement(text)
     gpayRefRe.containsMatchIn(text) || gpayRefHeadRe.containsMatchIn(text) -> parseGPayStatement(text)
     paytmRefRe.containsMatchIn(text) || paytmRefHeadRe.containsMatchIn(text) ||
@@ -1049,6 +1050,97 @@ private fun parseSingleReceipt(text: String): List<Entry> {
     return listOf(Entry(ref, name, amount, time, account, bal))
 }
 
+/* ---------- Mini statement: "1. ₹ 28.00 Credited for , UPI/793099434528/18:13:57/UPI/7413913352 2026-12-13" ----------
+ * Bank of Baroda (WhatsApp / chatbot / SMS), और ऐसे ही "रकम + Credited/Debited + narration + तारीख" वाली सूचियाँ.
+ * Screenshot का OCR text भी चलता है: ₹ चिन्ह बिगड़ सकता है, तारीख़ दो लाइन में टूट सकती है. */
+private const val MINI_CUR = """\S{0,3}?"""
+private const val MINI_DIR = """(?:Credited|Debited|Credit|Debit|Cr|Dr)"""
+private val miniStartRe = Regex("""(?<!\d)\d{1,2}\s*[.)]\s*$MINI_CUR\s*[0-9][0-9,]*\.\d{1,2}\s*/?-?\s*$MINI_DIR\b""", RegexOption.IGNORE_CASE)
+private val miniItemRe = Regex(
+    """(?<!\d)(\d{1,2})\s*[.)]\s*$MINI_CUR\s*([0-9][0-9,]*\.\d{1,2})\s*/?-?\s*($MINI_DIR)\b\s*(?:for|to|by|from)?\s*[,:\-]?\s*(.*?)\s*(\d{4}[-/]\d{2}[-/]\d{2}|\d{2}[-/]\d{2}[-/]\d{4})(?=\s+\d{1,2}\s*[.)]\s*$MINI_CUR\s*[0-9][0-9,]*\.\d{1,2}\s*/?-?\s*$MINI_DIR\b|\s*$)""",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+)
+private val miniBalRe = Regex("""(?:Available|Avl\.?|Effective|Current|Closing|Ledger)\s*Bal(?:ance)?\s*(?:is|:|-)?\s*$MINI_CUR\s*([0-9][0-9,]*(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE)
+private val miniAccRe = Regex("""(?:ending\s+with|ending|ends\s+with|a/?c(?:count)?(?:\s*no\.?)?|acct?)\s*[:\-]?\s*[Xx*.\s]*(\d{4})\b""", RegexOption.IGNORE_CASE)
+
+private fun miniClean(text: String): String = text
+    .replace('\u00a0', ' ')
+    .replace(Regex("""\s+"""), " ")
+    .replace(Regex("""(\d)\s*-\s+(\d)"""), "$1-$2")      // "2026- 12-13" -> "2026-12-13"
+    .replace(Regex("""(\d)\s+-(\d)"""), "$1-$2")
+    .replace(Regex("""\s*/\s*(?=[A-Za-z0-9])"""), "/")   // narration जो "UPI/ 4523" में टूटा हो
+    .trim()
+
+fun looksLikeMiniStatement(text: String): Boolean = miniStartRe.findAll(miniClean(text)).take(2).count() >= 1 &&
+    Regex("""(?:Credited|Debited|\bCr\b|\bDr\b)""", RegexOption.IGNORE_CASE).containsMatchIn(text) &&
+    !bobHeaderRe.containsMatchIn(text)
+
+fun parseMiniStatement(text: String): List<Entry> {
+    val flat = miniClean(text)
+    val account = miniAccRe.find(flat)?.groupValues?.get(1).orEmpty()
+    val topBalance = miniBalRe.find(flat)?.let { paise(it.groupValues[1]) }
+    class Row(val amount: Long, val ref: String, val name: String, val time: Long, val dateOnly: Boolean)
+    val rows = mutableListOf<Row>()
+    for (m in miniItemRe.findAll(flat)) {
+        val amt = paise(m.groupValues[2]) ?: continue
+        if (amt <= 0) continue
+        val credit = m.groupValues[3].startsWith("cr", true)
+        val narration = m.groupValues[4].trim().trim(',', ' ')
+        val dateRaw = m.groupValues[5].replace('/', '-')
+        val iso = Regex("""(\d{4})-(\d{2})-(\d{2})""").matchEntire(dateRaw)
+        val dmy = Regex("""(\d{2})-(\d{2})-(\d{4})""").matchEntire(dateRaw)
+        val (y, mo, d) = when {
+            iso != null -> Triple(iso.groupValues[1], iso.groupValues[2], iso.groupValues[3])
+            dmy != null -> Triple(dmy.groupValues[3], dmy.groupValues[2], dmy.groupValues[1])
+            else -> continue
+        }
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ENGLISH)
+        val dayStart = runCatching { fmt.parse("$y-$mo-$d 00:00:00")!!.time }.getOrNull() ?: continue
+
+        var ref = ""
+        var name = ""
+        var clockStr = ""
+        val upi = Regex("""^UPI/(?:(?:CR|DR)/)?(\d{6,})/(?:(\d{2}:\d{2}:\d{2})/)?(.*)$""", RegexOption.IGNORE_CASE).matchEntire(narration)
+        if (upi != null) {
+            ref = upi.groupValues[1]
+            clockStr = upi.groupValues[2]
+            val tail = upi.groupValues[3]
+            name = when {
+                tail.startsWith("REVERSAL", true) -> { ref = "$ref-REV"; "UPI Reversal" }
+                tail.startsWith("UPI/", true) -> tail.substring(4).substringBefore('/')
+                else -> tail.substringBefore('/')
+            }.trim().take(40).ifEmpty { "UPI" }
+        } else {
+            val neft = bobNeftRe.matchEntire(narration)
+            val cra = bobCraRe.matchEntire(narration)
+            when {
+                neft != null -> { ref = neft.groupValues[1]; name = cleanName(neft.groupValues[2]) }
+                cra != null -> { ref = "CRA-${cra.groupValues[1]}"; name = "Refund / Reversal" }
+                narration.startsWith("ATM", true) -> name = "ATM Cash"
+                narration.contains("Int.Pd", true) || narration.contains("interest", true) -> name = "Bank Interest"
+                else -> name = cleanName(narration).ifEmpty { "Bank transaction" }
+            }
+        }
+        val exact = if (clockStr.isNotEmpty()) runCatching { fmt.parse("$y-$mo-$d $clockStr")!!.time }.getOrNull() else null
+        rows += Row(if (credit) amt else -amt, ref, name, exact ?: (dayStart + 12 * 3600_000L), exact == null)
+    }
+    if (rows.isEmpty()) return emptyList()
+    // बैंक सबसे नई entry ऊपर रखता है; उल्टा क्रम हो तो पलट दो
+    val newestFirst = rows.first().time >= rows.last().time
+    val ordered = if (newestFirst) rows else rows.reversed()
+    val n = ordered.size
+    var running = topBalance
+    val out = ArrayList<Entry>(n)
+    for ((i, r) in ordered.withIndex()) {
+        // बिना घड़ी वाली entries का क्रम बना रहे
+        val t = if (r.dateOnly) r.time + (n - i) * 60_000L else r.time
+        val ref = r.ref.ifEmpty { "MINI-${t}-${r.amount}" }
+        out += Entry(ref, r.name, r.amount, t, account, running)
+        running = running?.minus(r.amount)
+    }
+    return out.distinctBy { it.ref to (it.amount >= 0) }
+}
+
 /** statement की वो entries जो app में नहीं हैं (UTR से, या उसी रकम की 10 मिनट के अंदर वाली entry से मिलान) */
 fun notInApp(entries: List<Entry>, txs: List<Tx>): List<Entry> {
     val refSigns = txs.filter { it.ref.isNotEmpty() }.map { it.ref to (it.amount >= 0) }.toSet()
@@ -1077,8 +1169,27 @@ private val alertPatterns = listOf(
     false to Regex("""received\s+(?:Rs\.?|₹|INR)\s*([0-9][0-9,]*(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE),
 )
 
+private const val ALERT_AMT = """(?:Rs\.?|₹|INR)\s*([0-9][0-9,]*(?:\.\d{1,2})?)"""
+/** (debit?, regex, रकम का group, नाम का group; 0 = नाम नहीं), ऊपर के सख़्त patterns के बाद आज़माए जाते हैं */
+private val looseAlerts = listOf(
+    Triple(false, Regex("""^(?:.*?[:\-]\s*)?([A-Za-z][A-Za-z0-9 .&'_@\-]{1,40}?)\s+(?:has\s+)?(?:just\s+)?(?:paid|sent)\s+you\s+$ALERT_AMT""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)), 2 to 1),
+    Triple(false, Regex("""(?:payment|money|amount)\s+(?:of\s+)?$ALERT_AMT\s+(?:has\s+been\s+|was\s+)?(?:received|credited)(?:\s+(?:from|by)\s+(.+))?""", RegexOption.IGNORE_CASE), 1 to 2),
+    Triple(false, Regex("""$ALERT_AMT\s+(?:has\s+been\s+|was\s+|is\s+)?(?:credited|deposited|received)(?:\s+(?:from|by)\s+(.+))?""", RegexOption.IGNORE_CASE), 1 to 2),
+    Triple(false, Regex("""(?:credited|deposited)\s+(?:with\s+)?$ALERT_AMT(?:.*?\s+(?:from|by)\s+(.+))?""", RegexOption.IGNORE_CASE), 1 to 2),
+    Triple(true, Regex("""payment\s+(?:of\s+)?$ALERT_AMT\s+(?:to|at|for)\s+(.+?)\s+(?:is\s+|was\s+)?(?:successful|completed|done)""", RegexOption.IGNORE_CASE), 1 to 2),
+    Triple(true, Regex("""payment\s+(?:of\s+)?$ALERT_AMT\s+(?:is\s+)?(?:successful|completed|done)""", RegexOption.IGNORE_CASE), 1 to 0),
+    Triple(true, Regex("""$ALERT_AMT\s+(?:has\s+been\s+|was\s+)?(?:debited|deducted|spent|withdrawn)(?:\s+(?:to|at|for)\s+(.+))?""", RegexOption.IGNORE_CASE), 1 to 2),
+    Triple(true, Regex("""(?:you\s+)?(?:have\s+)?(?:paid|sent)\s+$ALERT_AMT(?!\s+(?:to|at)\b)""", RegexOption.IGNORE_CASE), 1 to 0),
+)
+
+/** ऑफ़र, मांगे गए पैसे, असफल या बाकी payments असली लेन-देन नहीं हैं */
+private val alertJunkRe = Regex("""\b(?:requested|requesting|collect\s+request|requests?\s+you|failed|declined|unsuccessful|pending|otp|offer|won|claim|expires?|expiring|apply\s+now|get\s+(?:up\s*to|flat|upto)|will\s+be\s+(?:debited|credited|deducted)|due\s+(?:on|date|by)|minimum\s+due|reminder|autopay)\b""", RegexOption.IGNORE_CASE)
+
+private val alertNameSplit = Regex("""\s+(?:successfully|successful|via|using|on|is|from\s+your|into|credited|debited|received|to\s+your|in\s+your|a/c|ac|account)\b|[.!|\n]""", RegexOption.IGNORE_CASE)
+
 /** payment app की notification -> (रकम paise में, भुगतान ऋणात्मक) और नाम */
 fun parseAppAlert(text: String): Pair<Long, String>? {
+    if (alertJunkRe.containsMatchIn(text)) return null
     for ((idx, pair) in alertPatterns.withIndex()) {
         val (debit, rx) = pair
         val m = rx.find(text) ?: continue
@@ -1089,8 +1200,16 @@ fun parseAppAlert(text: String): Pair<Long, String>? {
             else -> m.groupValues[2]
         }
         val amount = paise(amtRaw.trimEnd('.')) ?: continue
-        val name = whoRaw.split(Regex("""\s+(?:successfully|successful|via|using|on|is|from\s+your|into|credited|debited|received)\b|[.!|\n]""", RegexOption.IGNORE_CASE))[0].trim()
+        val name = whoRaw.split(alertNameSplit)[0].trim()
         if (amount > 0 && name.length >= 2) return (if (debit) -amount else amount) to name.take(40)
+    }
+    for ((debit, rx, groups) in looseAlerts) {
+        val m = rx.find(text) ?: continue
+        val amount = paise(m.groupValues[groups.first].trimEnd('.')) ?: continue
+        if (amount <= 0) continue
+        val who = if (groups.second == 0) "" else m.groupValues.getOrNull(groups.second).orEmpty().split(alertNameSplit)[0].trim()
+        val name = who.takeIf { it.length >= 2 } ?: if (debit) "Payment" else "Money received"
+        return (if (debit) -amount else amount) to name.take(40)
     }
     return null
 }
