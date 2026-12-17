@@ -75,7 +75,8 @@ class MainActivity : FragmentActivity() {
         Thread {
             val result = runCatching {
                 val entries = parseStatement(Statement.read(this, uri, password))
-                require(entries.isNotEmpty()) { "No payments or expenses found in this PDF" }
+                require(entries.isNotEmpty()) { "No payments or expenses found in this file" }
+                if (contentResolver.getType(uri).orEmpty().startsWith("image/")) Receipts.save(this, uri)
                 Store.get(this).applyStatement(entries)
             }
             runOnUiThread {
@@ -88,6 +89,41 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }.start()
+    }
+
+    /** बैंक का mini statement / SMS का text (paste या share से) */
+    private fun importText(text: String) {
+        importing = true
+        Thread {
+            val result = runCatching {
+                val entries = parseStatement(text)
+                require(entries.isNotEmpty()) { "No payments found in this text" }
+                Store.get(this).applyStatement(entries)
+            }
+            runOnUiThread {
+                importing = false
+                result.onSuccess { report = it }.onFailure { Toast.makeText(this, "Could not read this text: ${it.message}", Toast.LENGTH_LONG).show() }
+            }
+        }.start()
+    }
+
+    private fun pasteStatement() {
+        val clip = getSystemService(android.content.ClipboardManager::class.java).primaryClip
+        val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if (text.isBlank()) Toast.makeText(this, "Copy your bank's mini statement first, then tap again", Toast.LENGTH_LONG).show()
+        else importText(text)
+    }
+
+    /** दूसरे app से Share होकर आया text / screenshot / PDF */
+    private fun handleShared(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val stream = androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+        intent.action = Intent.ACTION_MAIN   // दोबारा न चले (rotate वगैरह पर)
+        when {
+            stream != null -> importStatement(stream, "")
+            !text.isNullOrBlank() -> importText(text)
+        }
     }
 
     private fun addEntries(entries: List<Entry>) {
@@ -230,6 +266,8 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         appLockEnabled = getSharedPreferences("p", 0).getBoolean("appLock", false)
+        NavCfg.load(this)
+        Thread { Receipts.cleanup(this) }.start()
         unlocked = !appLockEnabled
         enableEdgeToEdge()
         refresh()
@@ -240,17 +278,23 @@ class MainActivity : FragmentActivity() {
         }
         Reminder.schedule(this)
         setContent { Root() }
+        handleShared(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        handleShared(intent)
         if (intent.getBooleanExtra("unnamed", false)) jump = true
         intent.getStringExtra("openTab")?.let { t ->
             if (t == "scan") wantScan = true else if (t.isNotEmpty()) tab = t
         }
     }
 
-    override fun onStart() { super.onStart(); Updater.check(this, "gullak", "Gullak.apk"); if (!away) refresh() }
+    override fun onStart() {
+        super.onStart(); Updater.check(this, "gullak", "Gullak.apk"); if (!away) refresh()
+        // Notification access दिया हुआ है पर system ने service रोक दी हो तो फिर से जोड़ो
+        if (listening() && Build.VERSION.SDK_INT >= 24) runCatching { android.service.notification.NotificationListenerService.requestRebind(android.content.ComponentName(this, PayListener::class.java)) }
+    }
     override fun onPostResume() { super.onPostResume(); if (appLockEnabled && !away) unlock() }
     override fun onStop() {
         super.onStop()
@@ -468,7 +512,8 @@ class MainActivity : FragmentActivity() {
                                 KharchaWidget.updateAll(this@MainActivity)
                             },
                             setReminder = { reminder = it; prefs.edit().putBoolean("reminder", it).apply(); Reminder.schedule(this@MainActivity) },
-                            statement = { away = true; pickStatement.launch(arrayOf("application/pdf")) },
+                            statement = { away = true; pickStatement.launch(arrayOf("application/pdf", "image/*", "text/plain")) },
+                            pasteStatement = { pasteStatement() },
                             listenerSettings = { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
                             setWeekLimit = { weekLimit = it; prefs.edit().putLong("weekLimit", it).apply(); Thread { Alerts.checkBudget(this@MainActivity) }.start() },
                             setWeekly = { weeklyOn = it; prefs.edit().putBoolean("weekly", it).apply(); Reminder.schedule(this@MainActivity) },

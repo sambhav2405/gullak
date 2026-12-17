@@ -26,6 +26,14 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- बैंक का mini statement (text / screenshot / PDF) share करके सीधे Gullak में पढ़वाओ -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
         </activity>
         <activity android:name=".QuickActivity" android:exported="false" android:theme="@style/Quick"
             android:excludeFromRecents="true" android:taskAffinity="" android:windowSoftInputMode="adjustResize|stateVisible" />

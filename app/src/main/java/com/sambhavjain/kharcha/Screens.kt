@@ -797,7 +797,7 @@ fun RecurringScreen(app: App) {
 fun NavBar(current: String, go: (String) -> Unit, modifier: Modifier = Modifier) {
     val t = LocalTheme.current
     var open by remember { mutableStateOf(false) }
-    val all = listOf("home" to "Home", "list" to "History", "cash" to "Cash", "stats" to "Insights", "rules" to "Rules")
+    val all = NavCfg.visible()
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (t.dial && open) Puff(Modifier.padding(bottom = 10.dp), color = t.butter, radius = 60.dp, padding = PaddingValues(18.dp, 14.dp)) {
             Row(verticalAlignment = Alignment.Bottom) {
@@ -813,7 +813,7 @@ fun NavBar(current: String, go: (String) -> Unit, modifier: Modifier = Modifier)
         }
         Puff(Modifier.fillMaxWidth(), color = t.nav, radius = if (t.look == Look.BRUTAL) 16.dp else 36.dp, padding = PaddingValues(6.dp, 8.dp)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                val tabs = if (t.dial) listOf(all[0], all[1], "dial" to "", all[3], all[4]) else all
+                val tabs = if (t.dial) listOf(NavCfg.names[0], NavCfg.names[1], "dial" to "", NavCfg.names[3], NavCfg.names[4]) else all
                 tabs.forEach { (key, label) ->
                     if (key == "dial") Puff(Modifier.size(62.dp).semantics { contentDescription = "Menu" }, color = t.hero, radius = 40.dp, onClick = { open = !open }, padding = PaddingValues(0.dp)) {
                         Box(Modifier.align(Alignment.Center).rotate(if (open) 45f else 0f)) { Ico("plus", t.onHero, 32.dp) }
@@ -822,11 +822,34 @@ fun NavBar(current: String, go: (String) -> Unit, modifier: Modifier = Modifier)
                         Column(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(if (on) t.navOn else Color.Transparent)
                             .clickable { open = false; go(key) }.padding(vertical = 7.dp, horizontal = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Ico(key, if (on) t.onNavOn else t.onNav, 22.dp)
-                            T(label, 11, color = if (on) t.onNavOn else t.onNav, bold = true, lines = 1, center = true)
+                            if (NavCfg.labels || t.dial) T(label, 11, color = if (on) t.onNavOn else t.onNav, bold = true, lines = 1, center = true)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/** नीचे की पट्टी की पसंद: कौन से tab, किस क्रम में, नाम के साथ या सिर्फ़ icon. Settings > Look से बदलती है */
+object NavCfg {
+    val names = listOf("home" to "Home", "list" to "History", "cash" to "Cash", "stats" to "Insights", "rules" to "Rules")
+    var order by mutableStateOf(names.map { it.first })
+    var hidden by mutableStateOf(setOf<String>())
+    var labels by mutableStateOf(true)
+    fun visible(): List<Pair<String, String>> {
+        val shown = order.filter { it !in hidden }.mapNotNull { k -> names.firstOrNull { it.first == k } }
+        return if (shown.size >= 2) shown else names
+    }
+    fun load(c: android.content.Context) {
+        val p = c.getSharedPreferences("p", 0)
+        val saved = p.getString("navOrder", null)?.split(',')?.filter { k -> names.any { it.first == k } }.orEmpty()
+        order = saved + names.map { it.first }.filter { it !in saved }
+        hidden = p.getString("navHidden", "")!!.split(',').filter { it.isNotEmpty() }.toSet()
+        labels = p.getBoolean("navLabels", true)
+    }
+    fun save(c: android.content.Context) {
+        c.getSharedPreferences("p", 0).edit().putString("navOrder", order.joinToString(",")).putString("navHidden", hidden.joinToString(","))
+            .putBoolean("navLabels", labels).apply()
     }
 }

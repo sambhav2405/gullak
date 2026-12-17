@@ -5,6 +5,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.pdf.LoadParams
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -19,6 +22,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 
 const val PHONEPE = "com.phonepe.app"
 
@@ -92,15 +99,63 @@ fun ReportPopup(r: Store.Report, add: (List<Entry>) -> Unit, close: () -> Unit) 
 }
 
 object Statement {
-    /** PDF के अंदर का text, phone पर ही. Android 15 से पहले यह सुविधा नहीं है। */
+    /**
+     * PDF, screenshot (OCR) या text file -> text, सब phone पर ही.
+     * Android 15+ में PDF का असली text मिलता है; पुराने phone या scan की हुई PDF में page को तस्वीर बनाकर पढ़ते हैं।
+     */
     fun read(c: Context, uri: Uri, password: String): String {
-        require(Build.VERSION.SDK_INT >= 35) { "Needs Android 15 or newer" }
+        val mime = c.contentResolver.getType(uri).orEmpty()
+        return when {
+            mime.startsWith("image/") -> ocr(c, listOf(loadBitmap(c, uri)))
+            mime.startsWith("text/") -> requireNotNull(c.contentResolver.openInputStream(uri)) { "Cannot open this file" }.use { String(it.readBytes()) }
+            else -> readPdf(c, uri, password)
+        }
+    }
+
+    private fun readPdf(c: Context, uri: Uri, password: String): String {
         requireNotNull(c.contentResolver.openFileDescriptor(uri, "r")) { "Cannot open this file" }.use { file ->
+            if (password.isNotEmpty()) require(Build.VERSION.SDK_INT >= 35) { "Password-protected PDFs need Android 15 or newer. Open it in a PDF app, take screenshots and share them to Gullak." }
             val renderer = if (password.isEmpty()) PdfRenderer(file) else PdfRenderer(file, LoadParams.Builder().setPassword(password).build())
             renderer.use { r ->
-                return (0 until r.pageCount).joinToString("\n") { i -> r.openPage(i).use { page -> page.textContents.joinToString("\n") { it.text } } }
+                if (Build.VERSION.SDK_INT >= 35) {
+                    val text = (0 until r.pageCount).joinToString("\n") { i -> r.openPage(i).use { page -> page.textContents.joinToString("\n") { it.text } } }
+                    if (text.count { it.isDigit() } > 20) return text
+                }
+                // पुराने Android या scan की हुई PDF: page -> तस्वीर -> OCR
+                val pages = (0 until minOf(r.pageCount, 12)).map { i ->
+                    r.openPage(i).use { page ->
+                        val scale = 1800f / page.width
+                        val bmp = Bitmap.createBitmap(1800, (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                        bmp.eraseColor(Color.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bmp
+                    }
+                }
+                return ocr(c, pages)
             }
         }
+    }
+
+    private fun loadBitmap(c: Context, uri: Uri): Bitmap {
+        val src = ImageDecoder.createSource(c.contentResolver, uri)
+        return ImageDecoder.decodeBitmap(src) { dec, info, _ ->
+            dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val big = maxOf(info.size.width, info.size.height)
+            if (big > 3000) dec.setTargetSampleSize((big / 3000) + 1)
+        }
+    }
+
+    /** ML Kit का on-device text recognition. internet नहीं चाहिए, फ़ोटो बाहर नहीं जाती। */
+    private fun ocr(c: Context, bitmaps: List<Bitmap>): String {
+        val rec = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        try {
+            val text = bitmaps.joinToString("\n") { bmp ->
+                Tasks.await(rec.process(InputImage.fromBitmap(bmp, 0))).textBlocks
+                    .flatMap { it.lines }.joinToString("\n") { it.text }
+            }
+            require(text.isNotBlank()) { "Could not read any text from this image" }
+            return text
+        } finally { rec.close() }
     }
 }
 
@@ -109,7 +164,8 @@ object Statement {
  * यदि SMS पहले से है तो सिर्फ़ नाम सीखता है; SMS न आए (जैसे Telegram alert / wallet) तो सुरक्षित entry जोड़ता है (बिना दोहरी एंट्री के)।
  */
 class PayListener : NotificationListenerService() {
-    private val apps = setOf(
+    /** payment, bank और UPI apps */
+    private val payApps = setOf(
         PHONEPE,
         "com.google.android.apps.nbu.paisa.user",
         "net.one97.paytm",
@@ -117,36 +173,115 @@ class PayListener : NotificationListenerService() {
         "in.amazon.mShop.android.shopping",
         "com.dreamplug.androidapp",
         "money.super.payments",
-        "com.whatsapp",
-        "org.telegram.messenger",
-        "org.telegram.messenger.web",
-        "org.thunderdog.challegram",
         "com.fampay.in",
         "indwin.c3.shareapp",
         "com.naviapp",
+        "com.upi.axispay",
+        "com.freecharge.android",
+        "com.mobikwik_new",
+        "com.myairtelapp",
+        "com.whatsapp",
+        "com.whatsapp.w4b",
+        "org.telegram.messenger",
+        "org.telegram.messenger.web",
+        "org.thunderdog.challegram",
+        // बैंक apps
         "com.sbi.lotusintouch",
+        "com.sbi.SBIFreedomPlus",
+        "com.sbi.upi",
         "com.csam.icici.bank.imobile",
         "com.snapwork.hdfc",
-        "com.bob.bobworld"
+        "com.hdfcbank.payzapp",
+        "com.bob.bobworld",
+        "com.bankofbaroda.mconnect",
+        "com.msf.kbank.mobile",
+        "com.axis.mobile",
+        "com.pnbone.mobile",
+        "com.canarabank.mobility",
+        "com.unionbank.ecommerce.mobile.android",
+        "com.fino.paymentsbank",
+        "com.idfcfirstbank.optimus",
+        "com.indusind.indie",
+        "in.amazonpay"
     )
 
-    override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName !in apps) return
-        if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+    /** SMS apps: बैंक का SMS notification से भी पढ़ लो, अगर SMS receiver तक न पहुँचा हो (RCS, dual SIM, बैटरी बचत) */
+    private val smsApps = setOf(
+        "com.google.android.apps.messaging",
+        "com.samsung.android.messaging",
+        "com.android.mms",
+        "com.miui.mms",
+        "com.oneplus.mms",
+        "com.coloros.mms",
+        "com.vivo.message",
+        "com.truecaller",
+        "com.microsoft.android.smsorganizer"
+    )
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        // बैठे हुए notifications भी देख लो (service देर से जगी हो तो)
+        runCatching { activeNotifications }.getOrNull()?.forEach { handle(it) }
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        // system ने बंद किया हो तो वापस जोड़ने की कोशिश
+        if (Build.VERSION.SDK_INT >= 24) runCatching { requestRebind(android.content.ComponentName(this, PayListener::class.java)) }
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) = handle(sbn)
+
+    private fun handle(sbn: StatusBarNotification) {
+        val pkg = sbn.packageName
+        val isSms = pkg in smsApps
+        if (pkg !in payApps && !isSms) return
+        if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 && !isSms) return
         val extras = sbn.notification.extras
-        val parts = listOfNotNull(
-            extras.getCharSequence(Notification.EXTRA_TITLE),
-            extras.getCharSequence(Notification.EXTRA_BIG_TEXT),
-            extras.getCharSequence(Notification.EXTRA_TEXT),
-            extras.getCharSequence(Notification.EXTRA_SUB_TEXT)
-        ).map { it.toString().trim() }.filter { it.isNotEmpty() }.distinct()
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString().trim() }.orEmpty()
+        val parts = (listOf(
+            title,
+            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty(),
+            extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty(),
+            extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+        ) + lines).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (parts.isEmpty()) return
-        val combined = parts.joinToString("\n")
         val time = sbn.postTime
         Thread {
             val store = Store.get(this)
-            val added = store.takeNotification(sbn.packageName, combined, time)
+            val added = if (isSms) {
+                // SMS app: title = भेजने वाला, बाकी = संदेश
+                val body = parts.filter { it != title }.joinToString("\n")
+                store.take(title.ifEmpty { "SMS" }, body, time)
+            } else store.takeNotification(pkg, parts.joinToString("\n"), time)
             if (added != null) Alerts.announce(this, added)
         }.start()
+    }
+}
+
+/** खर्च की photo / screenshot: छोटी करके रखी जाती है (चुनी हुई दिनों तक), फिर अपने आप मिट जाती है. 0 = रखना नहीं */
+object Receipts {
+    private fun dir(c: Context) = java.io.File(c.filesDir, "receipts").apply { mkdirs() }
+    fun keepDays(c: Context) = c.getSharedPreferences("p", 0).getInt("photoKeepDays", 0)
+    fun setKeepDays(c: Context, d: Int) { c.getSharedPreferences("p", 0).edit().putInt("photoKeepDays", d).apply(); cleanup(c) }
+
+    fun save(c: Context, uri: Uri) {
+        if (keepDays(c) == 0) return
+        runCatching {
+            val src = ImageDecoder.createSource(c.contentResolver, uri)
+            val bmp = ImageDecoder.decodeBitmap(src) { dec, info, _ ->
+                dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val big = maxOf(info.size.width, info.size.height)
+                if (big > 900) dec.setTargetSampleSize(big / 900 + 1)
+            }
+            java.io.File(dir(c), "${System.currentTimeMillis()}.jpg").outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 45, it) }
+        }
+    }
+
+    fun cleanup(c: Context) {
+        val days = keepDays(c)
+        val cutoff = if (days > 0) System.currentTimeMillis() - days * 86_400_000L else Long.MAX_VALUE
+        dir(c).listFiles()?.forEach { f -> if (days < 0) return@forEach; if (f.lastModified() < cutoff || days == 0) f.delete() }
     }
 }

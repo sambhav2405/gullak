@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,7 +102,7 @@ private fun BudgetCard(budget: Long, alerts: Set<Int>, set: (Long, Set<Int>) -> 
 class SettingsActions(
     val apply: (Theme) -> Unit, val export: () -> Unit, val grant: () -> Unit, val test: () -> Unit, val rescan: () -> Unit,
     val setBudget: (Long, Set<Int>) -> Unit, val setReminder: (Boolean) -> Unit,
-    val statement: () -> Unit, val listenerSettings: () -> Unit, val setWeekly: (Boolean) -> Unit, val setWeekLimit: (Long) -> Unit,
+    val statement: () -> Unit, val pasteStatement: () -> Unit = {}, val listenerSettings: () -> Unit, val setWeekly: (Boolean) -> Unit, val setWeekLimit: (Long) -> Unit,
     val checkUpdate: () -> Unit = {}, val backup: () -> Unit = {}, val restore: () -> Unit = {},
     val trackFrom: Long = 0L, val setTrackFrom: (Long) -> Unit = {}, val guessOld: () -> Unit = {},
     val payGuardOn: Boolean = false, val setPayGuard: (Boolean) -> Unit = {}, val payGuardAccess: () -> Unit = {}, val testPayGuard: () -> Unit = {},
@@ -139,13 +140,35 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
         }
     }
     var pendingDeleteCutoff by remember { mutableStateOf<Long?>(null) }
+    var showLayers by remember { mutableStateOf(false) }
+    if (showLayers) Dialog({ showLayers = false }) {
+        Puff(Modifier.fillMaxWidth(), color = t.card, padding = PaddingValues(20.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                T("How Gullak catches payments", 18, bold = true)
+                T("Banks often send no SMS for small payments (under about ₹500). So Gullak watches 4 places:", 13, color = t.dim)
+                T("1  Bank SMS: the main source. Money in and out.", 14)
+                T("2  Payment app alerts (GPay, PhonePe, Paytm, BHIM): turn on Notification access.", 14)
+                T("3  SMS app alerts: catches SMS that skipped the inbox.", 14)
+                T("4  Mini statement: Share your bank's statement (PDF, screenshot or text) to Gullak. It adds only what is missing, matched by UPI reference.", 14)
+                T("A balance gap on the Home screen tells you when something is missing.", 13, color = t.dim)
+                Cta("Got it", modifier = Modifier.fillMaxWidth()) { showLayers = false }
+            }
+        }
+    }
     var confirmYearRestore by remember { mutableStateOf(false) }
 
     Heading("SMS & Statements")
     Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            T("Import any bank, ATM, card, or UPI PDF (protected PDFs ask password), or re-scan Bank SMS.", 13, color = t.dim)
-            Cta("Import Statement PDF", t.butter, Modifier.fillMaxWidth(), act.statement)
+            T("Import a bank statement: PDF, screenshot or text, from any bank.", 13, color = t.dim)
+            Cta("Import PDF / Screenshot / Photo", t.butter, Modifier.fillMaxWidth(), act.statement)
+            Cta("Paste mini statement text", t.card, Modifier.fillMaxWidth(), act.pasteStatement)
+            val ctxP = LocalContext.current
+            var keep by remember { mutableStateOf(Receipts.keepDays(ctxP)) }
+            Cta("Keep photo after reading: " + when (keep) { 0 -> "No, delete"; 7 -> "7 days"; 30 -> "30 days"; else -> "Always" }, t.card, Modifier.fillMaxWidth()) {
+                keep = when (keep) { 0 -> 7; 7 -> 30; 30 -> -1; else -> 0 }; Receipts.setKeepDays(ctxP, keep)
+            }
+            Cta("? Why some payments are missed", t.card, Modifier.fillMaxWidth()) { showLayers = true }
             BtnRow {
                 Cta("Scan SMS", t.mint, Modifier.weight(1f).fillMaxHeight(), act.rescan)
                 Cta("Restore 1-Yr", t.card, Modifier.weight(1f).fillMaxHeight()) { confirmYearRestore = true }
@@ -284,6 +307,29 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
         }
     }
     Cta("Send test notification", t.mint, Modifier.fillMaxWidth(), act.test)
+    Heading("Look")
+    Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+        val ctx = LocalContext.current
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            T("Bottom bar", 15, bold = true)
+            NavCfg.order.forEachIndexed { i, key ->
+                val label = NavCfg.names.first { it.first == key }.second
+                val on = key !in NavCfg.hidden
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    T(label, 15, Modifier.weight(1f), color = if (on) t.ink else t.dim)
+                    Cta("▲", t.card, Modifier.padding(end = 6.dp)) {
+                        if (i > 0) { NavCfg.order = NavCfg.order.toMutableList().also { java.util.Collections.swap(it, i, i - 1) }; NavCfg.save(ctx) }
+                    }
+                    Cta(if (on) "Shown" else "Hidden", if (on) t.mint else t.card) {
+                        val shownCount = NavCfg.order.count { it !in NavCfg.hidden }
+                        if (!on) NavCfg.hidden = NavCfg.hidden - key else if (shownCount > 3) NavCfg.hidden = NavCfg.hidden + key
+                        NavCfg.save(ctx)
+                    }
+                }
+            }
+            Cta(if (NavCfg.labels) "Names under icons: On" else "Names under icons: Off", t.butter, Modifier.fillMaxWidth()) { NavCfg.labels = !NavCfg.labels; NavCfg.save(ctx) }
+        }
+    }
     Heading("Theme")
     themes.forEach { theme ->
         Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp), onClick = { preview = theme }, padding = PaddingValues(14.dp, 12.dp)) {
@@ -294,6 +340,22 @@ fun Settings(weekLimit: Long, current: Theme, weeklyOn: Boolean, listening: Bool
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) { T(theme.title, 17, bold = true); T(theme.line, 12, color = t.dim) }
                 T(if (theme.id == current.id) "On" else "Preview", 13, color = t.accent, bold = true)
             }
+        }
+    }
+    Heading("About")
+    Puff(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+        val ctx = LocalContext.current
+        val version = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty() }
+        fun open(url: String, action: String = android.content.Intent.ACTION_VIEW) =
+            runCatching { ctx.startActivity(android.content.Intent(action, android.net.Uri.parse(url)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            T("Gullak  v$version", 18, bold = true)
+            T("Made by Sambhav Jain", 14, color = t.dim)
+            Cta("Email: jainsambhav877@gmail.com", t.card, Modifier.fillMaxWidth()) { open("mailto:jainsambhav877@gmail.com", android.content.Intent.ACTION_SENDTO) }
+            Cta("All my apps (website)", t.card, Modifier.fillMaxWidth()) { open("https://sambhav2405.github.io/apps/") }
+            Cta("Source code", t.card, Modifier.fillMaxWidth()) { open("https://github.com/sambhav2405/gullak") }
+            Cta("Check for update", t.butter, Modifier.fillMaxWidth(), act.checkUpdate)
+            T("Free, no ads, your data stays on this phone. Thanks to ML Kit (on-device text reading) and ZXing (QR).", 12, color = t.dim)
         }
     }
     Heading("Privacy, lock & data")
